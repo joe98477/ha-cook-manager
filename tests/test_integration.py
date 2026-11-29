@@ -297,3 +297,50 @@ async def test_link_sensors_hide_probes(hass: HomeAssistant, freezer) -> None:
     # Off for good: every probe of that device goes, the other thermometer is untouched.
     freezer.tick(100)
     assert manager.online_probes() == ["sensor.other_probe_1"]
+
+
+async def test_wireless_probe_brings_its_ambient(hass: HomeAssistant) -> None:
+    """Choosing a wireless meat probe sets its own ambient sensor as the grill probe."""
+    from homeassistant.helpers import device_registry as dr
+
+    owner = MockConfigEntry(domain="test")
+    owner.add_to_hass(hass)
+    base = dr.async_get(hass).async_get_or_create(config_entry_id=owner.entry_id, identifiers={("test", "base")})
+    probes = [
+        "sensor.base_probe_1_internal_temperature",
+        "sensor.base_probe_1_ambient_temperature",
+        "sensor.base_probe_2_internal_temperature",
+        "sensor.base_probe_2_ambient_temperature",
+        "sensor.wired_probe_1",
+    ]
+    for probe in probes[:4]:
+        _register(hass, base.id, "sensor", probe.split(".")[1])
+    for probe in probes:
+        hass.states.async_set(probe, "24", TEMP)
+    entry = MockConfigEntry(domain=DOMAIN, title="Cook Manager", data={}, options={**OPTIONS, "probes": probes})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    manager = entry.runtime_data
+    slot = manager.slot(1)
+
+    manager.set_probe(slot, probes[0])
+    assert slot.grill_probe == probes[1]
+    # Another wireless probe: the ambient follows it.
+    manager.set_probe(slot, probes[2])
+    assert slot.grill_probe == probes[3]
+    # A grill probe of another kind, chosen by hand, is left alone.
+    manager.set_grill_probe(slot, "sensor.wired_probe_1")
+    manager.set_probe(slot, probes[0])
+    assert slot.grill_probe == "sensor.wired_probe_1"
+    # A wired probe has no ambient; nothing changes.
+    manager.set_grill_probe(slot, None)
+    manager.set_probe(slot, "sensor.wired_probe_1")
+    assert slot.grill_probe is None
+
+    # A cook on the pair waits for the meat to come off; on a wired grill probe it does not.
+    manager.set_probe(slot, probes[2])
+    await manager.async_start(slot)
+    assert slot.cook.grill_follows_meat
+    manager.set_grill_probe(slot, "sensor.wired_probe_1")
+    assert not slot.cook.grill_follows_meat

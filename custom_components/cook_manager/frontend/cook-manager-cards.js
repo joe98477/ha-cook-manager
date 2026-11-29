@@ -374,7 +374,7 @@ class CookManagerCookCard extends CookManagerBase {
     const parts = Object.values(ids).map((id) => {
       const s = this._state(id);
       const a = s ? s.attributes : null;
-      return s ? [s.state, a.options, a.stage, a.grill_state, a.stalled, a.probe_lost, a.cook_name, a.target, a.notify, a.notify_summary, a.notify_choices, a.alerts] : null;
+      return s ? [s.state, a.options, a.stage, a.grill_state, a.stalled, a.probe_lost, a.lid_open, a.awaiting_pull, a.cook_name, a.target, a.notify, a.notify_summary, a.notify_choices, a.alerts] : null;
     });
     return JSON.stringify([parts, this._history ? this._history.stamp : 0, this._settings]);
   }
@@ -564,6 +564,7 @@ class CookManagerCookCard extends CookManagerBase {
 
     const banners = [];
     if (state === "done") banners.push(`<div class="banner done"><ha-icon icon="mdi:check-circle"></ha-icon>${esc(name)} is ready.</div>`);
+    if (a.awaiting_pull) banners.push(`<div class="banner done"><ha-icon icon="mdi:fire-off"></ha-icon>At temperature. Take it off; the rest starts when it leaves the heat.</div>`);
     if (a.probe_lost) banners.push(`<div class="banner bad"><ha-icon icon="mdi:alert"></ha-icon>No reading from the meat probe.</div>`);
     if (a.stalled) banners.push(`<div class="banner note">In the stall. No time estimate until the temperature climbs again.</div>`);
 
@@ -571,7 +572,7 @@ class CookManagerCookCard extends CookManagerBase {
     const timeLabel = state === "resting" ? "Rest left" : "Time left";
     const stats = `<div class="stats">
         <div class="stat${grillWarn ? " warn" : ""}"><div class="l">Grill</div><div class="v">${deg(grill)}</div>
-          <div class="s">${grillTarget !== null ? `target ${deg(grillTarget)}` : "no target"}${grillWarn ? ` · ${a.grill_state}` : ""}</div></div>
+          <div class="s">${grillTarget !== null ? `target ${deg(grillTarget)}` : "no target"}${a.lid_open ? " · lid open" : grillWarn ? ` · ${a.grill_state}` : ""}</div></div>
         <div class="stat"><div class="l">${timeLabel}</div><div class="v">${state === "done" ? "0 min" : duration(remaining)}</div>
           <div class="s">${clock(finish) && remaining !== null ? `about ${clock(finish)}` : a.stalled ? "stalled" : state === "done" ? "finished" : "working it out"}</div></div>
         <div class="stat"><div class="l">Rate</div><div class="v">${a.rate_per_hour !== null && a.rate_per_hour !== undefined ? `${a.rate_per_hour > 0 ? "+" : ""}${Math.round(a.rate_per_hour)}°` : "--"}</div>
@@ -581,7 +582,7 @@ class CookManagerCookCard extends CookManagerBase {
     const stages = (a.stages || []).length > 1
       ? `<div class="stages">${a.stages.map((s, i) => `<span class="stage${i + 1 === a.stage_number ? " now" : i + 1 < a.stage_number ? " past" : ""}">${esc(s)}</span>`).join("")}</div>`
       : "";
-    const moreStages = (a.stage_number || 1) < (a.stage_count || 1);
+    const moreStages = (a.stage_number || 1) < (a.stage_count || 1) || a.awaiting_pull;
 
     return `
       <div class="head"><ha-icon icon="mdi:grill"></ha-icon><div class="title">${esc(name)}</div><span class="pill ${pill[0]}">${pill[1]}</span>${this._cog()}</div>

@@ -9,14 +9,17 @@ that is a temperature sensor), so probes from different brands can be mixed in o
 device it talks to itself: the Kamado Joe iKamand, whose cloud service has been shut down
 (see [iKamand](#ikamand)).
 
-**Status: early (0.5.1).** Tested against Home Assistant 2026.10.
+**Status: early (0.6.0).** Tested against Home Assistant 2026.10.
 
 ## What it does
 
 - **Cook slots.** A fixed number of slots (default 4), each one a cook that can run at the same time.
 - **Probe pool.** You choose which temperature sensors are probes. A slot offers the ones that
   have a reading right now.
-- **Meat and grill probes.** Each slot takes a meat probe, and optionally a grill probe.
+- **Meat and grill probes.** Each slot takes a meat probe, and optionally a grill probe. Choosing a
+  wireless probe sets its own ambient sensor as the grill probe.
+- **Lid and off the heat.** A sharp fall of the grill temperature is read as the lid opening, or
+  as the meat coming off (see [Lid open and off the heat](#lid-open-and-off-the-heat)).
 - **Recipes.** Built-in recipes with doneness levels, carryover, rest time and stages (for example
   smoke, wrap, rest). Add your own as YAML files.
 - **Time remaining.** Fitted to the probe curve. With a grill probe the meat is modelled as heating
@@ -81,6 +84,25 @@ For an Inkbird INT-14 through the `inkbird_int14` integration: choose BLE Connec
 probe's Connected and Charging sensors. Probe silent for does not help with this one: the
 integration reports all its sensors again whenever anything changes, link down or not.
 
+## Lid open and off the heat
+
+A sharp fall of the grill temperature (12 °C or 12 %, whichever is more, within two and a half
+minutes) is read as the lid opening. The card shows "lid open", grill-low alerts wait for five
+minutes, and when the temperature comes back the lid counts as closed.
+
+With a wireless probe and its own ambient sensor as the grill probe, a fall that does not come
+back is the meat coming off the heat:
+
+- When the meat reaches its pull temperature the "take it off" alert is sent, and the cook
+  stays where it is. The rest starts once the ambient falls and stays down for a minute, and is
+  timed from when the fall began. Next stage starts it by hand.
+- Taken off early, before the pull temperature, the rest starts after the ambient has stayed
+  down for two and a half minutes.
+
+This applies to the stage that cooks to the pull or target temperature. With a grill probe that
+stays in the grill, or none, the rest starts as soon as the pull temperature is reached, as
+there is nothing to see the meat come off with.
+
 ## Entities
 
 For each slot (`Cook 1`, `Cook 2`, …):
@@ -91,7 +113,7 @@ For each slot (`Cook 1`, `Cook 2`, …):
 | `sensor.cook_1_temperature`, `sensor.cook_1_grill_temperature` | The chosen probes. |
 | `sensor.cook_1_time_remaining`, `sensor.cook_1_finish_time` | To the pull temperature while cooking, rest left while resting. |
 | `sensor.cook_1_progress`, `sensor.cook_1_stage` | Progress to the pull temperature, current stage. |
-| `binary_sensor.cook_1_attention` | On when done, the probe is lost or the grill is out of its band. |
+| `binary_sensor.cook_1_attention` | On when done, at temperature and waiting to come off, the probe is lost or the grill is out of its band. |
 | `select.cook_1_probe`, `select.cook_1_grill_probe`, `select.cook_1_grill_controller` | What the slot uses. |
 | `select.cook_1_recipe`, `select.cook_1_doneness` | Recipe and doneness; choosing them fills in the targets. |
 | `number.cook_1_target`, `number.cook_1_grill_target` | Targets; can be changed during a cook. |
@@ -211,7 +233,8 @@ The local protocol was worked out by the
 Every alert is also fired as a `cook_manager_event` event with `slot`, `name`, `type` and
 `message`, for your own automations. Types: `started`, `stage_started`, `approaching`,
 `target_reached`, `done`, `stopped`, `grill_ready`, `grill_low`, `grill_high`,
-`grill_recovered`, `probe_lost`, `probe_restored`, `stalled`.
+`grill_recovered`, `probe_lost`, `probe_restored`, `stalled`, `lid_opened`, `lid_closed`,
+`off_heat`. The last three are events only; no notification is sent for them.
 
 ## Your own recipes
 

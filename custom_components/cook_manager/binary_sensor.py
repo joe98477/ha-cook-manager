@@ -37,7 +37,7 @@ class CookingSensor(HubEntity, BinarySensorEntity):
 
 
 class AttentionSensor(SlotEntity, BinarySensorEntity):
-    """On when the cook wants someone: done, probe lost, or grill out of its band."""
+    """On when the cook wants someone: done, at temperature, probe lost, or grill out of its band."""
 
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
 
@@ -51,7 +51,7 @@ class AttentionSensor(SlotEntity, BinarySensorEntity):
             return False
         if cook.status == CookStatus.DONE:
             return True
-        return cook.probe_lost or cook.grill_state in ("low", "high")
+        return cook.probe_lost or cook.awaiting_pull or cook.grill_state in ("low", "high")
 
     @property
     def extra_state_attributes(self) -> dict[str, str | None]:
@@ -62,6 +62,8 @@ class AttentionSensor(SlotEntity, BinarySensorEntity):
                 reason = "done"
             elif cook.probe_lost:
                 reason = "probe_lost"
+            elif cook.awaiting_pull:
+                reason = "take_off"
             elif cook.grill_state in ("low", "high"):
                 reason = f"grill_{cook.grill_state}"
         return {"reason": reason}
