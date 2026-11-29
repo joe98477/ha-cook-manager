@@ -537,15 +537,51 @@ class CookManager:
             slot.cook.name = slot.name
         self._changed()
 
+    def ambient_for(self, probe: str | None) -> str | None:
+        """The ambient sensor of a wireless meat probe: same device, same probe number."""
+        if not probe or probe.startswith(IKAMAND_PREFIX) or "ambient" in probe:
+            return None
+        registry = er.async_get(self.hass)
+        entry = registry.async_get(probe)
+        if entry is None or entry.device_id is None:
+            return None
+        number = _PROBE_NUMBER.search(probe)
+        for other in self.probe_entities:
+            if other == probe or "ambient" not in other:
+                continue
+            other_entry = registry.async_get(other)
+            if other_entry is None or other_entry.device_id != entry.device_id:
+                continue
+            other_number = _PROBE_NUMBER.search(other)
+            if (number.group(1) if number else None) == (other_number.group(1) if other_number else None):
+                return other
+        return None
+
+    def _is_ambient(self, entity_id: str | None) -> bool:
+        """True for a sensor that is some probe's ambient sensor."""
+        return bool(entity_id) and any(self.ambient_for(probe) == entity_id for probe in self.probe_entities)
+
+    def _sync_follows(self, slot: Slot) -> None:
+        if slot.cook is not None and slot.cook.active:
+            slot.cook.grill_follows_meat = bool(slot.grill_probe) and slot.grill_probe == self.ambient_for(slot.probe)
+
     def set_probe(self, slot: Slot, entity_id: str | None) -> None:
         slot.probe = entity_id
         if slot.cook is not None and slot.cook.active:
             slot.cook.expects_meat = entity_id is not None
+        # A wireless probe brings its own ambient sensor: use it as the grill probe, unless
+        # the slot has a grill probe of another kind chosen already.
+        ambient = self.ambient_for(entity_id)
+        if ambient and (slot.grill_probe is None or self._is_ambient(slot.grill_probe)):
+            slot.grill_probe = ambient
+            self._sync_grill_target(slot)
+        self._sync_follows(slot)
         self._changed()
 
     def set_grill_probe(self, slot: Slot, entity_id: str | None) -> None:
         slot.grill_probe = entity_id
         self._sync_grill_target(slot)
+        self._sync_follows(slot)
         self._changed()
 
     async def async_set_controller(self, slot: Slot, entity_id: str | None) -> None:
@@ -665,6 +701,7 @@ class CookManager:
             recipe_name=recipe.name if recipe else None,
             doneness=self.doneness_label(slot) if recipe and recipe.doneness else None,
             expects_meat=slot.probe is not None,
+            grill_follows_meat=bool(slot.grill_probe) and slot.grill_probe == self.ambient_for(slot.probe),
             weight_kg=slot.weight_kg or None,
             pre_alert=self.pre_alert,
             grill_tolerance=self.grill_tolerance,

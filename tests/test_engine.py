@@ -1,5 +1,6 @@
 """Cook engine tests."""
 
+import json
 import math
 from pathlib import Path
 
@@ -225,3 +226,69 @@ def test_messages_use_display_unit():
     approaching = next(event for event in events if event.type == cook_mod.EVENT_APPROACHING)
     assert "135°" in approaching.message
     assert "5° to go" in approaching.message
+
+
+# Ambient of a wireless probe, seconds from 21:49 on the night: steady, then the steak comes off.
+def _ambient(s, off_at):
+    if s < off_at:
+        return 165.0 - s / 30.0
+    return max(25.0, (165.0 - off_at / 30.0) - (s - off_at) * 0.3)
+
+
+def test_rest_waits_for_the_meat_to_come_off():
+    stages = build_stages(None, rest_minutes=5)
+    cook = Cook(name="Steak", stages=stages, target=54, grill_target=160, grill_follows_meat=True)
+    cook.start(0)
+    # At temperature straight away: the alert goes out but the cook does not move on.
+    events, t = run(cook, 0, 120, lambda s: 56.0, lambda s: _ambient(s, 9999))
+    assert types(events).count(cook_mod.EVENT_TARGET) == 1
+    assert cook.status == CookStatus.COOKING and cook.awaiting_pull
+    # The steak comes off 30 seconds later: the ambient falls and stays down.
+    off = t + 30
+    events, t = run(cook, t, 300, lambda s: 57.0, lambda s: _ambient(t + s, off), until=CookStatus.RESTING)
+    assert cook_mod.EVENT_LID_OPEN in types(events) and cook_mod.EVENT_OFF_HEAT in types(events)
+    assert cook.status == CookStatus.RESTING and not cook.awaiting_pull and not cook.lid_open
+    assert abs(cook.stage_started_at - off) <= 45  # the rest is timed from the fall, not from when it was sure
+    assert t - off <= 150
+
+
+def test_pulled_early_goes_to_rest():
+    cook = Cook(name="Steak", stages=build_stages(None, rest_minutes=5), target=54, grill_follows_meat=True)
+    cook.start(0)
+    events, t = run(cook, 0, 900, lambda s: 40.0 + s / 100, lambda s: _ambient(s, 300), until=CookStatus.RESTING)
+    assert cook.status == CookStatus.RESTING
+    assert cook_mod.EVENT_TARGET not in types(events)
+    assert 300 + 150 <= t <= 300 + 240
+
+
+def test_lid_open_recovers_and_fixed_pit_probe_never_means_off_heat():
+    def grill(s):  # lid open from 300 to 390, back by about 450
+        return 110.0 if 300 <= s < 390 else 150.0
+
+    cook = Cook(name="Roast", stages=build_stages(None, rest_minutes=5), target=90, grill_target=150, grill_follows_meat=True)
+    cook.start(0)
+    events, t = run(cook, 0, 600, lambda s: 30.0, grill)
+    assert types(events).count(cook_mod.EVENT_LID_OPEN) == 1 and types(events).count(cook_mod.EVENT_LID_CLOSED) == 1
+    assert cook_mod.EVENT_GRILL_LOW not in types(events)
+    assert cook.status == CookStatus.COOKING and not cook.lid_open
+
+    # A pit probe that stays in the grill: the old behaviour, rest as soon as the meat is there.
+    cook = Cook(name="Roast", stages=build_stages(None, rest_minutes=5), target=54, grill_target=150)
+    cook.start(0)
+    events, _ = run(cook, 0, 60, lambda s: 56.0, lambda s: 150.0, until=CookStatus.RESTING)
+    assert cook.status == CookStatus.RESTING and not cook.awaiting_pull
+    # ...and a fall that stays down is only the lid.
+    cook = Cook(name="Roast", stages=build_stages(None, rest_minutes=5), target=90, grill_target=150)
+    cook.start(0)
+    events, _ = run(cook, 0, 1500, lambda s: 30.0, lambda s: _ambient(s, 300))
+    assert cook.status == CookStatus.COOKING and cook_mod.EVENT_OFF_HEAT not in types(events)
+
+
+def test_waiting_for_the_pull_survives_a_round_trip_and_next_stage():
+    cook = Cook(name="Steak", stages=build_stages(None, rest_minutes=5), target=54, grill_follows_meat=True)
+    cook.start(0)
+    run(cook, 0, 60, lambda s: 56.0, lambda s: 160.0)
+    again = Cook.from_dict(json.loads(json.dumps(cook.as_dict())))
+    assert again.awaiting_pull and again.grill_follows_meat
+    again.next_stage(100)
+    assert again.status == CookStatus.RESTING and not again.awaiting_pull

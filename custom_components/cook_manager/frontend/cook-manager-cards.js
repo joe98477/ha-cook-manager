@@ -57,17 +57,23 @@ function deviceEntities(hass, match, defaults) {
   return found;
 }
 
-const ALERT_LABELS = {
-  approaching: "Approaching the target",
-  target_reached: "Target reached",
-  stage_started: "Recipe stage changes",
-  done: "Done",
-  grill_ready: "Grill up to temperature",
-  grill_band: "Grill too low or high",
-  grill_recovered: "Grill back in its band",
-  probe: "Probe lost",
-  stalled: "Stall",
-};
+/* Alert switches on the settings page, by section: key -> label. */
+const ALERT_SECTIONS = [
+  ["Meat alerts", {
+    approaching: "Approaching target",
+    target_reached: "Target reached",
+    stage_started: "Stage changes",
+    done: "Done",
+    stalled: "Stall",
+    probe: "Probe lost",
+  }],
+  ["Grill alerts", {
+    grill_ready: "Up to temperature",
+    grill_band: "Too low or high",
+    grill_recovered: "Back in its band",
+  }],
+];
+const NOTIFY_SHORT = { starter: "Whoever starts" };
 
 const esc = (text) =>
   String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -201,12 +207,19 @@ const STYLE = `
   .empty { color: var(--secondary-text-color); padding: 8px 0; }
   .cog { flex: none; border: 0; background: none; color: var(--secondary-text-color); cursor: pointer; padding: 4px; margin: -4px -4px -4px 0; border-radius: 50%; display: flex; }
   .cog ha-icon { color: inherit; --mdc-icon-size: 22px; }
-  .group { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--secondary-text-color); margin: 14px 0 6px; }
-  .hint { font-size: 12.5px; color: var(--secondary-text-color); margin-top: 6px; }
-  .togs { display: flex; flex-wrap: wrap; gap: 6px; }
-  .tog { border: 0; font: inherit; font-size: 13.5px; padding: 8px 12px; border-radius: 999px; cursor: pointer; background: var(--cm-soft); color: var(--secondary-text-color); }
-  .tog.on { background: color-mix(in srgb, var(--cm-heat-1) 26%, transparent); color: var(--primary-text-color); font-weight: 600; }
-  .tog.on::before { content: "✓ "; color: var(--cm-heat-1); }
+  .group { display: flex; align-items: baseline; justify-content: space-between; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--secondary-text-color); margin: 16px 2px 0; }
+  .group button { border: 0; background: none; font: inherit; letter-spacing: 0; text-transform: none; font-size: 12.5px; color: var(--cm-heat-1); cursor: pointer; padding: 0; }
+  .head .back { margin: -4px 0 -4px -6px; }
+  .checks { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+  .checks > :last-child:nth-child(odd) { grid-column: span 2; }
+  .check { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 46px; min-width: 0; box-sizing: border-box;
+    border: 0; border-radius: 14px; padding: 6px 10px 6px 12px; font: inherit; font-size: 14px; line-height: 1.2; text-align: left; cursor: pointer;
+    background: var(--cm-soft); color: var(--secondary-text-color); }
+  .check span { min-width: 0; overflow-wrap: anywhere; }
+  .check i { flex: none; width: 20px; height: 20px; border-radius: 50%; box-sizing: border-box; border: 2px solid var(--cm-line); display: flex; align-items: center; justify-content: center; }
+  .check.on { background: color-mix(in srgb, var(--cm-heat-1) 18%, transparent); color: var(--primary-text-color); font-weight: 600; }
+  .check.on i { border-color: var(--cm-heat-1); background: var(--cm-heat-1); }
+  .check.on i::after { content: ""; width: 9px; height: 5px; margin-top: -2px; border-left: 2px solid #1b1b1b; border-bottom: 2px solid #1b1b1b; transform: rotate(-45deg); }
   .meta { border: 0; background: none; font: inherit; width: 100%; text-align: center; cursor: pointer; font-size: 12.5px; color: var(--secondary-text-color); margin-top: 10px; padding: 2px; }
 
   ha-card.summary { padding: 6px 14px; cursor: pointer; }
@@ -361,7 +374,7 @@ class CookManagerCookCard extends CookManagerBase {
     const parts = Object.values(ids).map((id) => {
       const s = this._state(id);
       const a = s ? s.attributes : null;
-      return s ? [s.state, a.options, a.stage, a.grill_state, a.stalled, a.probe_lost, a.cook_name, a.target, a.notify, a.notify_summary, a.notify_choices, a.alerts] : null;
+      return s ? [s.state, a.options, a.stage, a.grill_state, a.stalled, a.probe_lost, a.lid_open, a.awaiting_pull, a.cook_name, a.target, a.notify, a.notify_summary, a.notify_choices, a.alerts] : null;
     });
     return JSON.stringify([parts, this._history ? this._history.stamp : 0, this._settings]);
   }
@@ -470,21 +483,22 @@ class CookManagerCookCard extends CookManagerBase {
     const name = status.state !== "idle" && a.cook_name ? a.cook_name : `Cook ${this._config.slot}`;
     const notify = a.notify || [];
     const alerts = a.alerts || [];
+    const check = (on, act, label) =>
+      `<button class="check${on ? " on" : ""}" data-act="${act}" aria-pressed="${on}"><span>${esc(label)}</span><i></i></button>`;
     const people = (a.notify_choices || [])
-      .map(([value, label]) => `<button class="tog${notify.includes(value) ? " on" : ""}" data-act="notify:${esc(value)}">${esc(label)}</button>`)
+      .map(([value, label]) => check(notify.includes(value), `notify:${esc(value)}`, NOTIFY_SHORT[value] || label))
       .join("");
-    const kinds = Object.entries(ALERT_LABELS)
-      .map(([key, label]) => `<button class="tog${alerts.includes(key) ? " on" : ""}" data-act="alert:${key}">${label}</button>`)
-      .join("");
+    const reset = a.alerts_custom ? `<button data-act="alerts-default">Reset</button>` : "";
+    const sections = ALERT_SECTIONS.map(
+      ([title, items], i) => `
+      <div class="group"><span>${title}</span>${i === 0 ? reset : ""}</div>
+      <div class="checks">${Object.entries(items).map(([key, label]) => check(alerts.includes(key), `alert:${key}`, label)).join("")}</div>`
+    ).join("");
     return `
-      <div class="head"><ha-icon icon="mdi:cog"></ha-icon><div class="title">${esc(name)} settings</div></div>
-      <div class="group">Send alerts to</div>
-      <div class="togs">${people}</div>
-      <div class="hint">"Whoever starts the cook" is the person who presses Start. Pick as many as you like.</div>
-      <div class="group">Alerts for this cook</div>
-      <div class="togs">${kinds}</div>
-      ${a.alerts_custom ? `<button class="meta" data-act="alerts-default">Back to the standard alerts</button>` : ""}
-      <div class="group">Grill and meat</div>
+      <div class="head"><button class="cog back" data-act="settings" aria-label="Back"><ha-icon icon="mdi:arrow-left"></ha-icon></button><div class="title">${esc(name)} settings</div></div>
+      <div class="group"><span>Send alerts to</span></div>
+      <div class="checks">${people}</div>${sections}
+      <div class="group"><span>Cook</span></div>
       <div class="grid2">
         ${this._select("grill_controller", e.grill_controller, "Grill controller")}
         ${this._stepper(e.weight, "Weight", "kg")}
@@ -550,6 +564,7 @@ class CookManagerCookCard extends CookManagerBase {
 
     const banners = [];
     if (state === "done") banners.push(`<div class="banner done"><ha-icon icon="mdi:check-circle"></ha-icon>${esc(name)} is ready.</div>`);
+    if (a.awaiting_pull) banners.push(`<div class="banner done"><ha-icon icon="mdi:fire-off"></ha-icon>At temperature. Take it off; the rest starts when it leaves the heat.</div>`);
     if (a.probe_lost) banners.push(`<div class="banner bad"><ha-icon icon="mdi:alert"></ha-icon>No reading from the meat probe.</div>`);
     if (a.stalled) banners.push(`<div class="banner note">In the stall. No time estimate until the temperature climbs again.</div>`);
 
@@ -557,7 +572,7 @@ class CookManagerCookCard extends CookManagerBase {
     const timeLabel = state === "resting" ? "Rest left" : "Time left";
     const stats = `<div class="stats">
         <div class="stat${grillWarn ? " warn" : ""}"><div class="l">Grill</div><div class="v">${deg(grill)}</div>
-          <div class="s">${grillTarget !== null ? `target ${deg(grillTarget)}` : "no target"}${grillWarn ? ` · ${a.grill_state}` : ""}</div></div>
+          <div class="s">${grillTarget !== null ? `target ${deg(grillTarget)}` : "no target"}${a.lid_open ? " · lid open" : grillWarn ? ` · ${a.grill_state}` : ""}</div></div>
         <div class="stat"><div class="l">${timeLabel}</div><div class="v">${state === "done" ? "0 min" : duration(remaining)}</div>
           <div class="s">${clock(finish) && remaining !== null ? `about ${clock(finish)}` : a.stalled ? "stalled" : state === "done" ? "finished" : "working it out"}</div></div>
         <div class="stat"><div class="l">Rate</div><div class="v">${a.rate_per_hour !== null && a.rate_per_hour !== undefined ? `${a.rate_per_hour > 0 ? "+" : ""}${Math.round(a.rate_per_hour)}°` : "--"}</div>
@@ -567,7 +582,7 @@ class CookManagerCookCard extends CookManagerBase {
     const stages = (a.stages || []).length > 1
       ? `<div class="stages">${a.stages.map((s, i) => `<span class="stage${i + 1 === a.stage_number ? " now" : i + 1 < a.stage_number ? " past" : ""}">${esc(s)}</span>`).join("")}</div>`
       : "";
-    const moreStages = (a.stage_number || 1) < (a.stage_count || 1);
+    const moreStages = (a.stage_number || 1) < (a.stage_count || 1) || a.awaiting_pull;
 
     return `
       <div class="head"><ha-icon icon="mdi:grill"></ha-icon><div class="title">${esc(name)}</div><span class="pill ${pill[0]}">${pill[1]}</span>${this._cog()}</div>
