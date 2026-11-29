@@ -9,7 +9,7 @@ that is a temperature sensor), so probes from different brands can be mixed in o
 device it talks to itself: the Kamado Joe iKamand, whose cloud service has been shut down
 (see [iKamand](#ikamand)).
 
-**Status: early (0.5.0).** Tested against Home Assistant 2026.10.
+**Status: early (0.5.1).** Tested against Home Assistant 2026.10.
 
 ## What it does
 
@@ -113,7 +113,8 @@ mix of:
 - **Everyone.** The notify services chosen in the setup options.
 - **Named people.** Their phones.
 
-**Alerts for this cook** switches individual alerts on or off for that slot only. Without the
+**Meat alerts** and **Grill alerts** switch individual alerts on or off for that slot only;
+Reset goes back to the standard set. Without the
 card, use the `cook_manager.configure_cook` service (`slot`, `notify`, `alerts`); the current
 values are attributes of `sensor.cook_1`.
 
