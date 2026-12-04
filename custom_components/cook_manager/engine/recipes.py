@@ -4,7 +4,9 @@ A recipe is a plain mapping (loaded from YAML by the caller):
 
     id: beef_brisket
     name: Beef brisket
-    category: beef
+    category: beef           # beef, pork, lamb, poultry, fish or other; picks the notification icon
+    icon: mdi:food-steak     # notification icon, optional (default from the category)
+    emoji: "🥩"               # in the notification title, optional (default from the category)
     grill_temp: 120          # default grill target, optional
     carryover: 0             # pull this many degrees before the target
     rest_minutes: 60
@@ -107,6 +109,8 @@ class Recipe:
     doneness: tuple[Doneness, ...] = ()
     stages: tuple[Stage, ...] = ()
     notes: str | None = None
+    icon: str | None = None
+    emoji: str | None = None
     source: str = "built-in"
     extra: dict[str, Any] = field(default_factory=dict, compare=False)
 
@@ -205,6 +209,8 @@ def parse_recipe(raw: Any, *, source: str = "built-in") -> Recipe:
         doneness=tuple(doneness),
         stages=stages,
         notes=str(raw["notes"]) if raw.get("notes") else None,
+        icon=str(raw["icon"]) if raw.get("icon") else None,
+        emoji=str(raw["emoji"]) if raw.get("emoji") else None,
         source=source,
     )
 

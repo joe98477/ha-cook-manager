@@ -23,8 +23,10 @@ device it talks to itself: the Kamado Joe iKamand, whose cloud service has been 
 - **Recipes.** Built-in recipes with doneness levels, carryover, rest time and stages (for example
   smoke, wrap, rest). Add your own as YAML files.
 - **Time remaining.** Fitted to the probe curve. With a grill probe the meat is modelled as heating
-  towards the grill temperature; without one the recent rise is extrapolated. During a
-  low-and-slow stall no estimate is shown.
+  towards the grill temperature; without one the recent rise is extrapolated. The fit follows
+  the last few degrees of rise, so a steak is read over a couple of minutes and a brisket over 25.
+  No estimate is shown during a low-and-slow stall, or while the grill reads colder than the target
+  (grill not lit yet, meat not on).
 - **Alerts.** Approaching target, target reached, stage changes, rest finished, grill above or
   below its band, probe lost, stall. Sent to whoever started the cook (see
   [Notifications](#notifications)).
@@ -144,7 +146,9 @@ If the person has no phone that can be found, or the cook was started by an auto
 "everyone" list is used.
 
 On phones with the Home Assistant app each cook has one notification that updates in place and is
-removed when the cook is stopped. "Target reached", "done" and "probe lost" are sent as
+removed when the cook is stopped. The title starts with an emoji for the kind of meat, and on
+Android the notification icon matches it (steak, drumstick, fish, pig, sheep; a grill for a cook
+without a recipe). A recipe can set its own with `icon` and `emoji`. "Target reached", "done" and "probe lost" are sent as
 time-sensitive on iOS and on their own high-importance channel ("Cook alerts") on Android; whether
 they sound through Do Not Disturb is set on the phone, per channel. Other notify services get a
 plain title and message.
@@ -244,7 +248,9 @@ Temperatures are degrees Celsius.
 ```yaml
 id: my_brisket
 name: My brisket
-category: beef
+category: beef          # beef, pork, lamb, poultry, fish or other
+icon: mdi:food-steak    # optional: notification icon (default from the category)
+emoji: "🥩"              # optional: in the notification title (default from the category)
 safe_min: 63
 doneness:
   - {id: sliced, name: Sliced, target: 93}

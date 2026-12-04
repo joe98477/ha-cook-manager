@@ -31,6 +31,8 @@ GRILL_ALERT_DELAY = 180
 GRILL_ALERT_REPEAT = 900
 GRILL_READY_QUIET_SECONDS = 60
 ETA_SMOOTHING = 0.3
+ETA_JUMP = 1.5  # a new estimate this many times off the shown one replaces most of it
+ETA_JUMP_SMOOTHING = 0.7
 # Lid open / meat off the heat, read from a sharp fall of the grill temperature.
 LID_WINDOW_SECONDS = 150  # the fall must happen within this long
 LID_DROP_MIN = 12.0  # degrees C
@@ -590,7 +592,9 @@ class Cook:
             self.eta_seconds = estimate.seconds
         else:
             previous = max(self.eta_seconds - (now - self.eta_at), 0.0)
-            self.eta_seconds = (1 - ETA_SMOOTHING) * previous + ETA_SMOOTHING * estimate.seconds
+            low, high = sorted((previous, estimate.seconds))
+            weight = ETA_JUMP_SMOOTHING if high > ETA_JUMP * low + 60 else ETA_SMOOTHING
+            self.eta_seconds = (1 - weight) * previous + weight * estimate.seconds
         self.eta_at = now
         return events
 

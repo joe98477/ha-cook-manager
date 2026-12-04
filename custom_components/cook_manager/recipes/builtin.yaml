@@ -2,6 +2,7 @@
 # safe_min follows the USDA FSIS safe minimum internal temperature chart:
 # whole cuts of beef, pork, lamb and veal 63 (plus a 3 minute rest), minced meat 71,
 # all poultry 74, fish 63. Doneness levels below safe_min are a matter of choice.
+# icon and emoji (optional) are used on phone notifications; the default comes from the category.
 # Add your own in <config>/cook_manager/recipes/*.yaml using the same format.
 
 - id: beef_steak
@@ -94,6 +95,8 @@
 - id: beef_burgers
   name: Beef burgers
   category: beef
+  icon: mdi:hamburger
+  emoji: "🍔"
   grill_temp: 220
   rest_minutes: 3
   safe_min: 71
@@ -141,6 +144,8 @@
 - id: pork_sausages
   name: Sausages
   category: pork
+  icon: mdi:sausage
+  emoji: "🌭"
   grill_temp: 180
   safe_min: 71
   target: 72
@@ -193,6 +198,8 @@
 - id: turkey_whole
   name: Whole turkey
   category: poultry
+  icon: mdi:food-turkey
+  emoji: "🦃"
   grill_temp: 165
   rest_minutes: 30
   safe_min: 74

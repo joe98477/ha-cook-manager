@@ -80,6 +80,44 @@ def test_estimate_linear_without_grill():
     assert estimate.rate_per_hour == pytest.approx(60, rel=0.02)
 
 
+def test_estimate_follows_a_fast_cook_after_a_slow_start():
+    """A steak started with the probe in and the grill still cold, then seared (2 degrees a minute)."""
+    def meat(t):
+        return 9.0 if t < 600 else 9.0 + (t - 600) / 30.0
+
+    def grill(t):
+        return 20.0 if t < 540 else 150.0
+
+    samples = [(float(t), meat(t), grill(t)) for t in range(0, 481, 30)]
+    assert estimate_remaining(samples, 60.0, 480.0).method == "grill_cold"
+
+    # Four minutes into the sear the 25 minute window is still mostly the wait before it.
+    now = 840.0
+    samples = [(float(t), meat(t), grill(t)) for t in range(0, 841, 30)]
+    estimate = estimate_remaining(samples, 60.0, now)
+    true_left = 600 + (60.0 - 9.0) * 30 - now
+    assert estimate.seconds == pytest.approx(true_left, rel=0.3)  # was over two hours
+
+    # Taken off the heat: the grill reading falls below the target and the estimate goes.
+    samples += [(float(t), 30.0, 25.0) for t in range(870, 1081, 30)]
+    assert estimate_remaining(samples, 60.0, 1080.0).method == "grill_cold"
+
+
+def test_shown_estimate_jumps_to_a_very_different_one():
+    cook = Cook(name="Steak", stages=build_stages(None), target=60.0)
+    cook.start(0.0)
+    t = 0.0
+    while t <= 600:  # barely moving: hours to go
+        cook.update(t, 10.0 + t / 600.0, None)
+        t += 30
+    assert cook.remaining_seconds(t) > 5 * 3600
+    while t <= 900:  # then two degrees a minute
+        cook.update(t, 11.0 + (t - 600) / 30.0, None)
+        t += 30
+    true_left = (60.0 - cook.meat) * 30
+    assert cook.remaining_seconds(t - 30) == pytest.approx(true_left, rel=0.25)
+
+
 def test_estimate_needs_data_and_detects_stall():
     assert estimate_remaining([(0.0, 20.0, None)], 60.0, 0.0).seconds is None
     flat = [(float(t), 68.0 + t / 36000.0, 120.0) for t in range(0, 1501, 30)]
