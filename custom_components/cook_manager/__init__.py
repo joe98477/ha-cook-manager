@@ -26,6 +26,7 @@ from .const import (
     SERVICE_STOP,
 )
 from .manager import CookManager
+from .websocket import async_register as async_register_websocket
 
 type CookManagerConfigEntry = ConfigEntry[CookManager]
 
@@ -139,6 +140,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     hass.services.async_register(DOMAIN, SERVICE_RELOAD_RECIPES, reload_recipes)
     hass.services.async_register(DOMAIN, SERVICE_CONFIGURE, configure_cook, schema=_CONFIGURE_SCHEMA)
+    async_register_websocket(hass)
     await _async_register_cards(hass)
     return True
 

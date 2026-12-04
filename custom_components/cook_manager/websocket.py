@@ -1,0 +1,43 @@
+"""Websocket commands for the cook history card."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import voluptuous as vol
+
+from homeassistant.components import websocket_api
+from homeassistant.core import HomeAssistant, callback
+
+from .const import DOMAIN
+
+
+def _manager(hass: HomeAssistant):
+    entries = hass.config_entries.async_loaded_entries(DOMAIN)
+    return entries[0].runtime_data if entries else None
+
+
+@callback
+def async_register(hass: HomeAssistant) -> None:
+    websocket_api.async_register_command(hass, ws_history)
+    websocket_api.async_register_command(hass, ws_record)
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/history"})
+@callback
+def ws_history(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Finished cooks, newest first. Temperatures in degrees Celsius."""
+    manager = _manager(hass)
+    connection.send_result(msg["id"], {"cooks": manager.history_list() if manager else []})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/record", vol.Required("file"): str})
+@websocket_api.async_response
+async def ws_record(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """One cook's record: details, stages, events and the full curve."""
+    manager = _manager(hass)
+    record = await manager.async_read_record(msg["file"]) if manager else None
+    if record is None:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "That cook's record was not found")
+        return
+    connection.send_result(msg["id"], record)

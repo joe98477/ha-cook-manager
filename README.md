@@ -165,7 +165,7 @@ band" are off by default. Every alert still fires as an event either way.
 
 ## Dashboard cards
 
-Two cards come with the integration. There is nothing to install or register; after a restart
+Four cards come with the integration. There is nothing to install or register; after a restart
 they are in the card picker under "Cook Manager".
 
 ```yaml
@@ -194,6 +194,17 @@ show_idle: false
 A small card for a home page: one line for each running cook with its temperature, pull
 temperature, time left and a ring that fills as it cooks. Tapping it opens `navigation_path`.
 With `show_idle: false` it takes no space while nothing is cooking.
+
+```yaml
+type: custom:cook-manager-history-card
+limit: 8
+```
+
+Past cooks, newest first: name, date, how long it took, the peak meat temperature and the target.
+`limit` is how many are listed before "Show more". Tapping a cook opens it: the meat and grill
+curves with the pull temperature, the stage changes and the rest marked, the readings at any point
+under your finger, and everything that happened with its time. It reads the
+[cook records](#cook-records), so it goes back as far as they do (the last 500 cooks).
 
 ## iKamand
 
