@@ -19,7 +19,7 @@ device it talks to itself: the Kamado Joe iKamand, whose cloud service has been 
 - **Meat and grill probes.** Each slot takes a meat probe, and optionally a grill probe. Choosing a
   wireless probe sets its own ambient sensor as the grill probe.
 - **Lid and off the heat.** A sharp fall of the grill temperature is read as the lid opening, or
-  as the meat coming off (see [Lid open and off the heat](#lid-open-and-off-the-heat)).
+  as the meat coming off (see [On the grill, lid open and off the heat](#on-the-grill-lid-open-and-off-the-heat)).
 - **Recipes.** Built-in recipes with doneness levels, carryover, rest time and stages (for example
   smoke, wrap, rest). Add your own as YAML files.
 - **Time remaining.** Fitted to the probe curve. With a grill probe the meat is modelled as heating
@@ -86,7 +86,13 @@ For an Inkbird INT-14 through the `inkbird_int14` integration: choose BLE Connec
 probe's Connected and Charging sensors. Probe silent for does not help with this one: the
 integration reports all its sensors again whenever anything changes, link down or not.
 
-## Lid open and off the heat
+## On the grill, lid open and off the heat
+
+With a wireless probe and its own ambient sensor as the grill probe, a cook can be set up and
+started with the meat still on the bench. The card shows "Waiting for the meat to go on" until the
+ambient climbs 20 °C above the lowest it has read since Start (or reads 60 °C or more). Time
+remaining and progress run from that moment, and it is in the cook record as `on_heat_at`. With a
+fixed grill probe the cook counts as on the grill from Start.
 
 A sharp fall of the grill temperature (12 °C or 12 %, whichever is more, within two and a half
 minutes) is read as the lid opening. The card shows "lid open", grill-low alerts wait for five
@@ -238,7 +244,7 @@ Every alert is also fired as a `cook_manager_event` event with `slot`, `name`, `
 `message`, for your own automations. Types: `started`, `stage_started`, `approaching`,
 `target_reached`, `done`, `stopped`, `grill_ready`, `grill_low`, `grill_high`,
 `grill_recovered`, `probe_lost`, `probe_restored`, `stalled`, `lid_opened`, `lid_closed`,
-`off_heat`. The last three are events only; no notification is sent for them.
+`on_heat`, `off_heat`. The last four are events only; no notification is sent for them.
 
 ## Your own recipes
 
