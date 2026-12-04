@@ -90,7 +90,8 @@ async def test_alerts_go_to_whoever_started_the_cook(hass: HomeAssistant) -> Non
         # No recipe, so no rest: "reached" is followed at once by "done", on the same notification.
         reached, done = (call.data for call in calls["zach"][-2:])
         assert done["message"] == "Done" and done["data"]["tag"] == "cook_manager_1"
-        assert reached["title"] == "Chicken"
+        assert reached["title"] == "🔥 Chicken"  # no recipe: the general icon
+        assert reached["data"]["notification_icon"] == "mdi:grill"
         assert reached["message"] == "Reached 71°, take it off"
         assert reached["data"]["tag"] == "cook_manager_1"
         assert reached["data"]["channel"] == "Cook alerts"

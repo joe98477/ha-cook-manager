@@ -46,6 +46,17 @@ DEFAULT_ALERTS = [key for key in ALERT_GROUPS if key not in ("grill_recovered", 
 # Alerts that should get through a silenced phone.
 URGENT_EVENTS = ("target_reached", "done", "probe_lost")
 
+# Recipe category -> (icon on Android notifications, emoji in the title on phones).
+CATEGORY_STYLE = {
+    "beef": ("mdi:food-steak", "🥩"),
+    "pork": ("mdi:pig-variant", "🥓"),
+    "lamb": ("mdi:sheep", "🍖"),
+    "poultry": ("mdi:food-drumstick", "🍗"),
+    "fish": ("mdi:fish", "🐟"),
+}
+DEFAULT_STYLE = ("mdi:grill", "🔥")
+NOTIFY_COLOR = "#D84315"
+
 NOTIFY_STARTER = "starter"
 NOTIFY_ALL = "all"
 

@@ -38,7 +38,10 @@ from .const import (
     ALERT_GROUPS,
     CONF_ALERTS,
     CONF_IGNORED,
+    CATEGORY_STYLE,
     CONF_NOTIFY_URL,
+    DEFAULT_STYLE,
+    NOTIFY_COLOR,
     DEFAULT_ALERTS,
     NOTIFY_ALL,
     NOTIFY_STARTER,
@@ -904,6 +907,14 @@ class CookManager:
         except HomeAssistantError as err:
             _LOGGER.warning("Notification through notify.%s failed: %s", service, err)
 
+    def _notify_style(self, cook: Cook | None) -> tuple[str, str]:
+        """(icon, emoji) for a cook's phone notifications: the recipe's own, or its category's."""
+        recipe = self.recipes.get(cook.recipe_id) if cook is not None and cook.recipe_id else None
+        if recipe is None:
+            return DEFAULT_STYLE
+        icon, emoji = CATEGORY_STYLE.get(recipe.category, DEFAULT_STYLE)
+        return recipe.icon or icon, recipe.emoji or emoji
+
     async def _async_notify(self, slot: Slot, cook: Cook | None, event: CookEvent) -> None:
         """One notification per cook that updates in place on phones; plain text elsewhere."""
         name = cook.name if cook else slot.name or f"Cook {slot.index}"
@@ -912,10 +923,14 @@ class CookManager:
             message = message[len(name) + 2 :]
         message = message[:1].upper() + message[1:]
         urgent = event.type in URGENT_EVENTS
+        icon, emoji = self._notify_style(cook)
         for service in self.recipients(slot):
             payload: dict[str, Any] = {"title": name, "message": message}
             if service.startswith("mobile_app_"):
+                payload["title"] = f"{emoji} {name}"
                 data: dict[str, Any] = {
+                    "notification_icon": icon,
+                    "color": NOTIFY_COLOR,
                     "tag": f"cook_manager_{slot.index}",
                     "group": "cook_manager",
                     "channel": "Cook alerts" if urgent else "Cook updates",
