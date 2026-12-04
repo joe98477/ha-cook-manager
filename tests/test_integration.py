@@ -96,7 +96,7 @@ async def test_recipe_sets_targets(hass: HomeAssistant) -> None:
     assert hass.states.get("number.cook_1_target").state == "63.0"
 
 
-async def test_cook_end_to_end(hass: HomeAssistant) -> None:
+async def test_cook_end_to_end(hass: HomeAssistant, hass_ws_client) -> None:
     entry = await setup(hass)
     manager = entry.runtime_data
     notify = async_mock_service(hass, "notify", "phone")
@@ -168,7 +168,20 @@ async def test_cook_end_to_end(hass: HomeAssistant) -> None:
     assert manager.history[0]["weight_kg"] == 2.4
     record_file = Path(hass.config.path("cook_manager/cooks")) / manager.history[0]["file"]
     record = json.loads(record_file.read_text(encoding="utf-8"))
+
+    # The history card reads the list and the record over the websocket.
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": "cook_manager/history"})
+    listed = (await client.receive_json())["result"]["cooks"]
+    assert [item["file"] for item in listed] == [record_file.name]
+    assert listed[0]["icon"] == "mdi:food-steak" and listed[0]["completed"]
+    await client.send_json_auto_id({"type": "cook_manager/record", "file": record_file.name})
+    assert (await client.receive_json())["result"]["samples"] == record["samples"]
+    await client.send_json_auto_id({"type": "cook_manager/record", "file": "../../secrets.yaml"})
+    assert not (await client.receive_json())["success"]
     record_file.unlink()
+    await client.send_json_auto_id({"type": "cook_manager/record", "file": record_file.name})
+    assert (await client.receive_json())["error"]["code"] == "not_found"
     assert record["format"] == 2
     assert record["columns"] == ["time", "meat", "grill", "controller_target", "controller_output"]
     assert record["controller"]["kind"] == "climate"

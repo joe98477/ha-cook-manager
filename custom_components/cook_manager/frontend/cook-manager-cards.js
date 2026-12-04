@@ -3,6 +3,7 @@
  *   type: custom:cook-manager-cook-card      slot: 1
  *   type: custom:cook-manager-ikamand-card
  *   type: custom:cook-manager-summary-card   navigation_path: /lovelace/bbq
+ *   type: custom:cook-manager-history-card   limit: 8
  *
  * Served by the integration itself; nothing to install. The cards find their entities through
  * the device they belong to, so renamed entity ids keep working.
@@ -239,6 +240,26 @@ const STYLE = `
   .row .temp { text-align: right; flex: none; }
   .row .temp .t { font-size: 24px; font-weight: 700; line-height: 1.05; font-variant-numeric: tabular-nums; }
   .row .temp .of { font-size: 12px; color: var(--secondary-text-color); }
+
+  button.row.hist { width: 100%; border: 0; border-top: 1px solid var(--cm-line); background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; padding: 10px 0; }
+  button.row.hist:first-of-type { border-top: 0; }
+  button.row.hist:disabled { cursor: default; opacity: 0.6; }
+  .hicon { flex: none; width: 40px; height: 40px; border-radius: 50%; background: var(--cm-soft); display: flex; align-items: center; justify-content: center; }
+  .hicon ha-icon { --mdc-icon-size: 22px; color: var(--cm-heat-1); }
+  .chart.tall .plot { position: relative; touch-action: pan-y; cursor: crosshair; }
+  .chart.tall svg { height: 170px; }
+  .chart .mark { stroke: var(--secondary-text-color); stroke-width: 1; stroke-dasharray: 2 4; opacity: 0.6; vector-effect: non-scaling-stroke; }
+  .chart .resting { fill: var(--cm-cool); opacity: 0.12; }
+  .ylab { position: absolute; left: 2px; font-size: 10.5px; color: var(--secondary-text-color); pointer-events: none; }
+  .ylab.top { top: 0; } .ylab.bottom { bottom: 0; }
+  .cursor { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--primary-text-color); opacity: 0.7; pointer-events: none; }
+  .cursor[hidden] { display: none; }
+  .xlab { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--secondary-text-color); margin: 3px 0 6px; font-variant-numeric: tabular-nums; }
+  .xlab .readout.on { color: var(--primary-text-color); font-weight: 600; }
+  .events { margin-top: 6px; }
+  .event { display: flex; gap: 12px; font-size: 13.5px; padding: 5px 2px; }
+  .event + .event { border-top: 1px solid var(--cm-line); }
+  .event span:first-child { flex: none; width: 68px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
 `;
 
 class CookManagerBase extends HTMLElement {
@@ -771,13 +792,237 @@ class CookManagerSummaryCard extends CookManagerBase {
   }
 }
 
+/* Past cooks: a list, and one cook's curve, stages and alerts. Records hold degrees Celsius. */
+class CookManagerHistoryCard extends CookManagerBase {
+  static getStubConfig() {
+    return { limit: 8 };
+  }
+
+  setConfig(config) {
+    const limit = Number(config.limit || 8);
+    if (!Number.isInteger(limit) || limit < 1) throw new Error("limit must be a number of cooks");
+    this._config = { ...config, limit };
+    this._shown = limit;
+    this._cooks = null; // null until loaded
+    this._error = false;
+    this._open = null; // the cook being looked at
+    this._record = null;
+    this._stamp = 0;
+    this._signature = null;
+    this._statuses = null;
+  }
+
+  constructor() {
+    super();
+    this.shadowRoot.addEventListener("pointerdown", (event) => this._scrub(event));
+    this.shadowRoot.addEventListener("pointermove", (event) => this._scrub(event));
+  }
+
+  getCardSize() {
+    return 6;
+  }
+
+  _temp(celsius) {
+    if (celsius === null || celsius === undefined) return null;
+    return this._hass.config.unit_system.temperature === "°F" ? (celsius * 9) / 5 + 32 : celsius;
+  }
+
+  /* A cook finishing or being stopped adds to the list, so look again when a slot changes state. */
+  _collect() {
+    const statuses = [];
+    for (let n = 1; n <= 8; n += 1) {
+      const ids = deviceEntities(this._hass, (id) => id.endsWith(`_slot${n}`), { status: `sensor.cook_${n}` });
+      statuses.push(this._state(ids.status)?.state || "");
+    }
+    const joined = statuses.join(",");
+    if (joined !== this._statuses) {
+      const first = this._statuses === null;
+      this._statuses = joined;
+      clearTimeout(this._reload);
+      this._reload = setTimeout(() => this._load(), first ? 0 : 2000);
+    }
+    return JSON.stringify([this._stamp, this._shown, this._open ? this._open.file : null]);
+  }
+
+  async _load() {
+    try {
+      const result = await this._hass.callWS({ type: `${DOMAIN}/history` });
+      this._cooks = result.cooks || [];
+      this._error = false;
+    } catch (err) {
+      this._error = true;
+    }
+    this._stamp = Date.now();
+    this._update();
+  }
+
+  async _action(act) {
+    if (act === "more") {
+      this._shown += this._config.limit;
+    } else if (act === "back") {
+      this._open = null;
+      this._record = null;
+    } else if (act.startsWith("open:")) {
+      const cook = (this._cooks || []).find((item) => item.file === act.slice(5));
+      if (!cook) return;
+      this._open = cook;
+      this._record = null;
+      this._update(true);
+      try {
+        this._record = await this._hass.callWS({ type: `${DOMAIN}/record`, file: cook.file });
+      } catch (err) {
+        this._record = { missing: true };
+      }
+      this._stamp = Date.now();
+    }
+    this._update(true);
+  }
+
+  _when(seconds) {
+    const date = new Date(seconds * 1000);
+    const options = { weekday: "short", day: "numeric", month: "short" };
+    if (date.getFullYear() !== new Date().getFullYear()) options.year = "numeric";
+    return date.toLocaleDateString([], options);
+  }
+
+  _render() {
+    if (this._open) return this._renderCook(this._open);
+    const head = (pill) => `<div class="head"><ha-icon icon="mdi:history"></ha-icon><div class="title">${esc(this._config.title || "Cook history")}</div>${pill || ""}</div>`;
+    if (this._error) return `${head()}<div class="empty">The cook history could not be loaded. Is Cook Manager running?</div>`;
+    if (this._cooks === null) return `${head()}<div class="empty">Loading…</div>`;
+    if (!this._cooks.length) return `${head()}<div class="empty">No cooks yet. Each finished cook of five minutes or more is kept here.</div>`;
+    const rows = this._cooks.slice(0, this._shown).map((cook) => {
+      const minutes = (cook.finished_at - cook.started_at) / 60;
+      const about = [this._when(cook.started_at), duration(minutes)];
+      if (!cook.completed) about.push("stopped early");
+      const peak = this._temp(cook.max_meat);
+      return `<button class="row hist" ${cook.file ? `data-act="open:${esc(cook.file)}"` : "disabled"}>
+        <div class="hicon"><ha-icon icon="${esc(cook.icon || "mdi:grill")}"></ha-icon></div>
+        <div class="mid"><div class="name">${esc(cook.name)}</div><div class="what">${esc(about.join(" · "))}</div></div>
+        <div class="temp"><div class="t">${deg(peak)}</div><div class="of">of ${deg(this._temp(cook.target))}</div></div>
+      </button>`;
+    });
+    const more = this._cooks.length > this._shown ? `<button class="meta" data-act="more">Show more (${this._cooks.length - this._shown})</button>` : "";
+    return `${head(`<span class="pill">${this._cooks.length} ${this._cooks.length === 1 ? "cook" : "cooks"}</span>`)}${rows.join("")}${more}`;
+  }
+
+  _renderCook(cook) {
+    const record = this._record;
+    const about = [cook.recipe_name, cook.doneness ? cook.doneness.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : null, cook.weight_kg ? `${cook.weight_kg} kg` : null]
+      .filter((part) => part && part !== cook.name);
+    const head = `<div class="head"><button class="cog back" data-act="back" aria-label="Back to the list"><ha-icon icon="mdi:arrow-left"></ha-icon></button>
+        <div class="title">${esc(cook.name)}</div><span class="pill">${esc(this._when(cook.started_at))}</span></div>
+      ${about.length ? `<div class="sub">${esc(about.join(" · "))}</div>` : ""}`;
+    const grills = record && record.samples ? record.samples.filter((row) => row[0] >= (cook.on_heat_at || 0) && row[2] !== null).map((row) => row[2]) : [];
+    const grillPeak = grills.length ? Math.max(...grills) : null;
+    const stats = `<div class="stats">
+      <div class="stat"><div class="l">Time</div><div class="v">${duration((cook.finished_at - cook.started_at) / 60)}</div>
+        <div class="s">${clock(cook.started_at * 1000)} to ${clock(cook.finished_at * 1000)}</div></div>
+      <div class="stat"><div class="l">Peak</div><div class="v">${deg(this._temp(cook.max_meat))}</div>
+        <div class="s">target ${deg(this._temp(cook.target))}${cook.completed ? "" : " · stopped"}</div></div>
+      <div class="stat"><div class="l">Grill peak</div><div class="v">${deg(this._temp(grillPeak))}</div>
+        <div class="s">${cook.grill_target !== null && cook.grill_target !== undefined ? `target ${deg(this._temp(cook.grill_target))}` : "no target"}</div></div>
+    </div>`;
+    if (!record) return `${head}${stats}<div class="empty">Loading…</div>`;
+    if (record.missing) return `${head}${stats}<div class="empty">The file with this cook's curve is no longer there.</div>`;
+    return `${head}${stats}${this._plot(record)}${this._events(record)}`;
+  }
+
+  _plot(record) {
+    const rows = (record.samples || []).filter((row) => row[1] !== null || row[2] !== null);
+    if (rows.length < 3) return `<div class="empty">This cook has no curve.</div>`;
+    const W = 320;
+    const H = 170;
+    const t0 = rows[0][0];
+    const t1 = Math.max(rows[rows.length - 1][0], t0 + 60);
+    const pull = record.pull_temp ?? record.target ?? null;
+    const values = rows.flatMap((row) => [row[1], row[2]]).filter((v) => v !== null);
+    if (pull !== null) values.push(pull);
+    const lo = Math.min(...values) - 3;
+    const hi = Math.max(...values) + 3;
+    const x = (t) => ((t - t0) / (t1 - t0)) * W;
+    const y = (v) => H - ((v - lo) / (hi - lo)) * H;
+    const line = (column) => {
+      let path = "";
+      let pen = false;
+      for (const row of rows) {
+        if (row[column] === null) {
+          pen = false;
+          continue;
+        }
+        path += `${pen ? "L" : "M"}${x(row[0]).toFixed(1)} ${y(row[column]).toFixed(1)} `;
+        pen = true;
+      }
+      return path;
+    };
+    const events = record.events || [];
+    const rest = events.find((event) => event.type === "stage_started" && /rest/i.test(event.message) && event.t > t0);
+    const marks = events
+      .filter((event) => ["on_heat", "stage_started", "target_reached", "off_heat"].includes(event.type) && event.t > t0 + 30 && event.t < t1)
+      .map((event) => `<line class="mark" x1="${x(event.t).toFixed(1)}" x2="${x(event.t).toFixed(1)}" y1="0" y2="${H}"/>`);
+    this._plotData = { rows, t0, t1 };
+    return `<div class="chart tall">
+      <div class="plot">
+        <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Temperature curve of the cook">
+          <defs><linearGradient id="heatline" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0" stop-color="var(--cm-heat-1)"/><stop offset="1" stop-color="var(--cm-heat-2)"/></linearGradient></defs>
+          ${rest ? `<rect class="resting" x="${x(rest.t).toFixed(1)}" y="0" width="${(W - x(rest.t)).toFixed(1)}" height="${H}"/>` : ""}
+          ${marks.join("")}
+          ${pull !== null ? `<line class="goal" x1="0" x2="${W}" y1="${y(pull).toFixed(1)}" y2="${y(pull).toFixed(1)}"/>` : ""}
+          <path class="grill" d="${line(2)}"/>
+          <path class="meat" d="${line(1)}"/>
+        </svg>
+        <span class="ylab top">${deg(this._temp(hi))}</span><span class="ylab bottom">${deg(this._temp(lo))}</span>
+        <i class="cursor" hidden></i>
+      </div>
+      <div class="xlab"><span>${clock(t0 * 1000)}</span><span class="readout">Touch the curve for the readings</span><span>${clock(t1 * 1000)}</span></div>
+      <div class="legend"><span><i style="background:var(--cm-heat-2)"></i>Meat</span>
+        <span><i style="background:var(--secondary-text-color)"></i>Grill</span>
+        ${pull !== null ? `<span><i style="background:var(--cm-ok)"></i>Pull at ${deg(this._temp(pull))}</span>` : ""}
+        ${rest ? `<span><i style="background:var(--cm-cool)"></i>Rest</span>` : ""}</div></div>`;
+  }
+
+  /* The readings under the pointer, written in place so the card is not drawn again. */
+  _scrub(event) {
+    const plot = event.target.closest && event.target.closest(".plot");
+    const data = this._plotData;
+    if (!plot || !data || !this._record) return;
+    const box = plot.getBoundingClientRect();
+    const fraction = Math.max(0, Math.min(1, (event.clientX - box.left) / box.width));
+    const t = data.t0 + fraction * (data.t1 - data.t0);
+    const row = data.rows.reduce((best, item) => (Math.abs(item[0] - t) < Math.abs(best[0] - t) ? item : best));
+    const cursor = plot.querySelector(".cursor");
+    cursor.hidden = false;
+    cursor.style.left = `${((row[0] - data.t0) / (data.t1 - data.t0)) * 100}%`;
+    const readout = this.shadowRoot.querySelector(".readout");
+    readout.textContent = `${clock(row[0] * 1000)} · meat ${deg(this._temp(row[1]))} · grill ${deg(this._temp(row[2]))}`;
+    readout.classList.add("on");
+  }
+
+  _events(record) {
+    const name = `${record.name}: `;
+    const started = (record.events || []).find((event) => event.type === "started");
+    const shown = (record.events || []).filter(
+      (event) => !(event.type === "stage_started" && started && event.t === started.t) // the first stage is the start
+    );
+    const items = shown.map((event) => {
+      let text = event.message.startsWith(name) ? event.message.slice(name.length) : event.message;
+      text = text.slice(0, 1).toUpperCase() + text.slice(1);
+      return `<div class="event"><span>${clock(event.t * 1000)}</span><span>${esc(text)}</span></div>`;
+    });
+    return items.length ? `<div class="group"><span>What happened</span></div><div class="events">${items.join("")}</div>` : "";
+  }
+}
+
 if (!customElements.get("cook-manager-cook-card")) customElements.define("cook-manager-cook-card", CookManagerCookCard);
 if (!customElements.get("cook-manager-ikamand-card")) customElements.define("cook-manager-ikamand-card", CookManagerIkamandCard);
 if (!customElements.get("cook-manager-summary-card")) customElements.define("cook-manager-summary-card", CookManagerSummaryCard);
+if (!customElements.get("cook-manager-history-card")) customElements.define("cook-manager-history-card", CookManagerHistoryCard);
 
 window.customCards = window.customCards || [];
 window.customCards.push(
   { type: "cook-manager-cook-card", name: "Cook Manager: cook", description: "Set up and follow one cook slot." },
   { type: "cook-manager-ikamand-card", name: "Cook Manager: iKamand", description: "Pit temperature, fan and Fire it up." },
-  { type: "cook-manager-summary-card", name: "Cook Manager: summary", description: "One line for each running cook." }
+  { type: "cook-manager-summary-card", name: "Cook Manager: summary", description: "One line for each running cook." },
+  { type: "cook-manager-history-card", name: "Cook Manager: history", description: "Past cooks, each with its curve and alerts." }
 );

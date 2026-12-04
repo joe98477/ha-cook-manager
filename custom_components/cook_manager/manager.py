@@ -176,6 +176,10 @@ def _write_record(path: Path, record: dict[str, Any]) -> None:
     path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
 
 
+def _read_record(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 class CookManager:
     """Owns the slots and drives the cooks."""
 
@@ -819,6 +823,28 @@ class CookManager:
             filename = None
         self.history.insert(0, {**cook.summary(), "file": filename})
         del self.history[HISTORY_LIMIT:]
+
+    def history_list(self) -> list[dict[str, Any]]:
+        """Finished cooks, newest first, each with the icon of its recipe."""
+        cooks = []
+        for item in self.history:
+            recipe = self.recipes.get(item.get("recipe_id") or "")
+            icon = DEFAULT_STYLE[0]
+            if recipe is not None:
+                icon = recipe.icon or CATEGORY_STYLE.get(recipe.category, DEFAULT_STYLE)[0]
+            cooks.append({**item, "icon": icon})
+        return cooks
+
+    async def async_read_record(self, filename: str) -> dict[str, Any] | None:
+        """The stored record of a cook in the history, or None when its file is gone."""
+        if not any(item.get("file") == filename for item in self.history):
+            return None  # only files this integration wrote
+        path = Path(self.hass.config.path(COOK_RECORD_DIR)) / filename
+        try:
+            return await self.hass.async_add_executor_job(_read_record, path)
+        except (OSError, ValueError) as err:
+            _LOGGER.warning("Cook record %s could not be read: %s", filename, err)
+            return None
 
     # ----- notifications --------------------------------------------------
 
