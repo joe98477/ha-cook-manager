@@ -21,6 +21,7 @@ def _manager(hass: HomeAssistant):
 def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_history)
     websocket_api.async_register_command(hass, ws_record)
+    websocket_api.async_register_command(hass, ws_delete)
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/history"})
@@ -41,3 +42,16 @@ async def ws_record(hass: HomeAssistant, connection: websocket_api.ActiveConnect
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "That cook's record was not found")
         return
     connection.send_result(msg["id"], record)
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/delete_record", vol.Required("started_at"): vol.Coerce(float)}
+)
+@websocket_api.async_response
+async def ws_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Remove one cook from the history, with its record file. It cannot be brought back."""
+    manager = _manager(hass)
+    if manager is None or not await manager.async_delete_record(msg["started_at"]):
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "That cook is not in the history")
+        return
+    connection.send_result(msg["id"], {"cooks": manager.history_list()})

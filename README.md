@@ -203,7 +203,8 @@ limit: 8
 Past cooks, newest first: name, date, how long it took, the peak meat temperature and the target.
 `limit` is how many are listed before "Show more". Tapping a cook opens it: the meat and grill
 curves with the pull temperature, the stage changes and the rest marked, the readings at any point
-under your finger, and everything that happened with its time. It reads the
+under your finger, and everything that happened with its time. **Delete this cook** at the bottom
+removes it from the list together with its record file, after asking. It reads the
 [cook records](#cook-records), so it goes back as far as they do (the last 500 cooks).
 
 ## iKamand

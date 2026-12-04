@@ -841,7 +841,7 @@ class CookManagerHistoryCard extends CookManagerBase {
       clearTimeout(this._reload);
       this._reload = setTimeout(() => this._load(), first ? 0 : 2000);
     }
-    return JSON.stringify([this._stamp, this._shown, this._open ? this._open.file : null]);
+    return JSON.stringify([this._stamp, this._shown, this._open ? this._open.started_at : null]);
   }
 
   async _load() {
@@ -862,16 +862,30 @@ class CookManagerHistoryCard extends CookManagerBase {
     } else if (act === "back") {
       this._open = null;
       this._record = null;
+    } else if (act === "delete") {
+      const cook = this._open;
+      if (!cook || !window.confirm(`Delete "${cook.name}" from ${this._when(cook.started_at)}? Its curve and alerts are removed for good.`)) return;
+      try {
+        const result = await this._hass.callWS({ type: `${DOMAIN}/delete_record`, started_at: cook.started_at });
+        this._cooks = result.cooks || [];
+      } catch (err) {
+        await this._load(); // already gone, or the list has moved on
+      }
+      this._open = null;
+      this._record = null;
+      this._stamp = Date.now();
     } else if (act.startsWith("open:")) {
-      const cook = (this._cooks || []).find((item) => item.file === act.slice(5));
+      const cook = (this._cooks || []).find((item) => String(item.started_at) === act.slice(5));
       if (!cook) return;
       this._open = cook;
-      this._record = null;
+      this._record = cook.file ? null : { missing: true };
       this._update(true);
-      try {
-        this._record = await this._hass.callWS({ type: `${DOMAIN}/record`, file: cook.file });
-      } catch (err) {
-        this._record = { missing: true };
+      if (cook.file) {
+        try {
+          this._record = await this._hass.callWS({ type: `${DOMAIN}/record`, file: cook.file });
+        } catch (err) {
+          this._record = { missing: true };
+        }
       }
       this._stamp = Date.now();
     }
@@ -896,7 +910,7 @@ class CookManagerHistoryCard extends CookManagerBase {
       const about = [this._when(cook.started_at), duration(minutes)];
       if (!cook.completed) about.push("stopped early");
       const peak = this._temp(cook.max_meat);
-      return `<button class="row hist" ${cook.file ? `data-act="open:${esc(cook.file)}"` : "disabled"}>
+      return `<button class="row hist" data-act="open:${esc(cook.started_at)}">
         <div class="hicon"><ha-icon icon="${esc(cook.icon || "mdi:grill")}"></ha-icon></div>
         <div class="mid"><div class="name">${esc(cook.name)}</div><div class="what">${esc(about.join(" · "))}</div></div>
         <div class="temp"><div class="t">${deg(peak)}</div><div class="of">of ${deg(this._temp(cook.target))}</div></div>
@@ -923,9 +937,10 @@ class CookManagerHistoryCard extends CookManagerBase {
       <div class="stat"><div class="l">Grill peak</div><div class="v">${deg(this._temp(grillPeak))}</div>
         <div class="s">${cook.grill_target !== null && cook.grill_target !== undefined ? `target ${deg(this._temp(cook.grill_target))}` : "no target"}</div></div>
     </div>`;
+    const remove = `<div class="actions"><button class="btn stop" data-act="delete"><ha-icon icon="mdi:delete-outline"></ha-icon>Delete this cook</button></div>`;
     if (!record) return `${head}${stats}<div class="empty">Loading…</div>`;
-    if (record.missing) return `${head}${stats}<div class="empty">The file with this cook's curve is no longer there.</div>`;
-    return `${head}${stats}${this._plot(record)}${this._events(record)}`;
+    if (record.missing) return `${head}${stats}<div class="empty">The file with this cook's curve is no longer there.</div>${remove}`;
+    return `${head}${stats}${this._plot(record)}${this._events(record)}${remove}`;
   }
 
   _plot(record) {

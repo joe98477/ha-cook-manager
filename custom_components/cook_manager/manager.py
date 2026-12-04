@@ -10,6 +10,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -845,6 +846,21 @@ class CookManager:
         except (OSError, ValueError) as err:
             _LOGGER.warning("Cook record %s could not be read: %s", filename, err)
             return None
+
+    async def async_delete_record(self, started_at: float) -> bool:
+        """Take a cook out of the history and remove its file. False when it is not there."""
+        item = next((item for item in self.history if item.get("started_at") == started_at), None)
+        if item is None:
+            return False
+        self.history.remove(item)
+        self._schedule_save()
+        if item.get("file"):
+            path = Path(self.hass.config.path(COOK_RECORD_DIR)) / item["file"]
+            try:
+                await self.hass.async_add_executor_job(partial(path.unlink, missing_ok=True))
+            except OSError as err:
+                _LOGGER.warning("Cook record %s could not be removed: %s", item["file"], err)
+        return True
 
     # ----- notifications --------------------------------------------------
 

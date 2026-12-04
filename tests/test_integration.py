@@ -179,7 +179,13 @@ async def test_cook_end_to_end(hass: HomeAssistant, hass_ws_client) -> None:
     assert (await client.receive_json())["result"]["samples"] == record["samples"]
     await client.send_json_auto_id({"type": "cook_manager/record", "file": "../../secrets.yaml"})
     assert not (await client.receive_json())["success"]
-    record_file.unlink()
+
+    # Deleting takes the cook out of the list and removes its file.
+    await client.send_json_auto_id({"type": "cook_manager/delete_record", "started_at": 1.0})
+    assert (await client.receive_json())["error"]["code"] == "not_found"
+    await client.send_json_auto_id({"type": "cook_manager/delete_record", "started_at": listed[0]["started_at"]})
+    assert (await client.receive_json())["result"] == {"cooks": []}
+    assert manager.history == [] and not record_file.exists()
     await client.send_json_auto_id({"type": "cook_manager/record", "file": record_file.name})
     assert (await client.receive_json())["error"]["code"] == "not_found"
     assert record["format"] == 2
