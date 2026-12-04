@@ -40,6 +40,10 @@ LID_DROP_FRACTION = 0.12  # of the grill temperature before the fall
 LID_MIN_GRILL = 50.0  # below this the grill is not hot enough to tell
 LID_QUIET_SECONDS = 300  # no grill-low alert for this long after the lid opens
 LID_TIMEOUT_SECONDS = 600  # a fall that never recovers becomes the new normal
+# Meat on the grill, for a probe whose grill reading travels with the meat: the reading
+# climbs this far above the lowest seen since Start, or is this hot outright.
+ON_HEAT_RISE = 20.0
+ON_HEAT_MIN = 60.0
 OFF_HEAT_SECONDS = 150  # no recovery for this long: the meat is off the heat
 OFF_HEAT_SECONDS_AT_TARGET = 60  # the same once the meat has reached its target
 
@@ -59,6 +63,7 @@ EVENT_STALLED = "stalled"
 EVENT_LID_OPEN = "lid_opened"
 EVENT_LID_CLOSED = "lid_closed"
 EVENT_OFF_HEAT = "off_heat"
+EVENT_ON_HEAT = "on_heat"
 
 
 class CookStatus(StrEnum):
@@ -143,6 +148,8 @@ class Cook:
         self.eta_seconds: float | None = None
         self.eta_at: float | None = None
 
+        self.on_heat_at: float | None = None  # when the meat went on the grill, once seen
+        self._grill_min: float | None = None
         self.lid_open = False
         self.awaiting_pull = False  # at temperature, waiting to see the meat come off
         self._lid_ref: float | None = None
@@ -179,6 +186,16 @@ class Cook:
     @property
     def active(self) -> bool:
         return self.status in (CookStatus.COOKING, CookStatus.RESTING)
+
+    @property
+    def waiting(self) -> bool:
+        """Started on the bench: the probe is in the meat and the meat is not on the grill yet."""
+        return (
+            self.status == CookStatus.COOKING
+            and self.grill_follows_meat
+            and self.grill is not None
+            and self.on_heat_at is None
+        )
 
     @property
     def grill_state(self) -> str | None:
@@ -243,6 +260,8 @@ class Cook:
         self.estimate = Estimate(None, None)
         self.eta_seconds = None
         self.eta_at = None
+        self.on_heat_at = None
+        self._grill_min = None
         events = [
             CookEvent(
                 EVENT_STARTED,
@@ -308,6 +327,7 @@ class Cook:
 
         stage = self.stages[self.stage_index]
         if self.status == CookStatus.COOKING:
+            events.extend(self._track_on_heat(now, grill))
             lid_events, off_heat = self._track_lid(now, grill, stage)
             events.extend(lid_events)
             if off_heat:
@@ -357,6 +377,25 @@ class Cook:
             self.probe_lost = True
             return [CookEvent(EVENT_PROBE_LOST, f"{self.name}: no reading from the meat probe")]
         return []
+
+    def _track_on_heat(self, now: float, grill: float | None) -> list[CookEvent]:
+        """See the meat go on the grill, from the grill reading of a probe that goes with it."""
+        if self.on_heat_at is not None or not self.grill_follows_meat or grill is None:
+            return []
+        self._grill_min = grill if self._grill_min is None else min(self._grill_min, grill)
+        if grill < ON_HEAT_MIN and grill - self._grill_min < ON_HEAT_RISE:
+            return []
+        self.on_heat_at = now
+        if self.meat is not None:
+            self.start_meat = self.meat  # progress runs from here, not from the bench
+        return [
+            CookEvent(
+                EVENT_ON_HEAT,
+                f"{self.name}: on the grill, {self._t(grill)}° around it",
+                notify=False,
+                data={"temperature": self.meat, "grill": grill},
+            )
+        ]
 
     def _pull_stage(self, stage: Stage) -> bool:
         """The stage that cooks the meat to its pull or target temperature."""
@@ -574,7 +613,12 @@ class Cook:
     def _update_estimate(self, now: float) -> list[CookEvent]:
         if not self.expects_meat:
             return []
-        estimate = estimate_remaining(self.samples, self.pull_temp, now)
+        if self.waiting:
+            estimate = Estimate(None, None, method="waiting")
+        else:
+            since = self.on_heat_at if self.on_heat_at is not None else 0.0
+            samples = [s for s in self.samples if s[0] >= since] if since else self.samples
+            estimate = estimate_remaining(samples, self.pull_temp, now)
         self.estimate = estimate
         events: list[CookEvent] = []
         if estimate.stalled and not self.stalled:
@@ -626,6 +670,7 @@ class Cook:
             "carryover": self.carryover,
             "grill_target": self.grill_target,
             "started_at": self.started_at,
+            "on_heat_at": self.on_heat_at,
             "finished_at": self.finished_at,
             "start_meat": self.start_meat,
             "max_meat": self.max_meat,
@@ -686,6 +731,8 @@ class Cook:
             "controller_samples": [list(sample) for sample in self.controller_samples],
             "grill_ready": self._grill_ready,
             "awaiting_pull": self.awaiting_pull,
+            "on_heat_at": self.on_heat_at,
+            "grill_min": self._grill_min,
             "lid": [self._lid_ref, self._lid_since, self._lid_min] if self.lid_open else None,
         }
 
@@ -729,6 +776,9 @@ class Cook:
         cook.log = list(data.get("log", []))
         cook._grill_ready = bool(data.get("grill_ready", False))
         cook.awaiting_pull = bool(data.get("awaiting_pull", False))
+        # A cook saved by a version that did not watch for this is taken as already on.
+        cook.on_heat_at = data["on_heat_at"] if "on_heat_at" in data else cook.started_at
+        cook._grill_min = data.get("grill_min")
         lid = data.get("lid")
         if lid and len(lid) == 3:
             cook.lid_open = True

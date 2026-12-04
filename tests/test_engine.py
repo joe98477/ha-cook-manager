@@ -103,6 +103,37 @@ def test_estimate_follows_a_fast_cook_after_a_slow_start():
     assert estimate_remaining(samples, 60.0, 1080.0).method == "grill_cold"
 
 
+def test_cook_started_on_the_bench_waits_for_the_meat_to_go_on():
+    cook = Cook(name="Steak", stages=build_stages(None), target=60.0, grill_follows_meat=True)
+    cook.start(0.0)
+    events, t = [], 0.0
+    while t < 600:  # on the bench: the probe settles, the air around it drifts
+        events += cook.update(t, 12.0 - min(t, 120) / 40.0, 26.0 - t / 100.0)
+        t += 30
+    assert cook.waiting and cook.on_heat_at is None
+    assert cook.estimate.method == "waiting" and cook.remaining_seconds(t) is None
+    while t < 900:  # on the grill
+        events += cook.update(t, 9.0 + (t - 600) / 30.0, 20.0 + min(t - 570, 240) / 2.0)
+        t += 30
+    assert [e.type for e in events if e.type == "on_heat"] == ["on_heat"]
+    assert cook.on_heat_at == 630.0 and not cook.waiting
+    assert cook.start_meat == pytest.approx(10.0)
+    assert 15 * 60 < cook.remaining_seconds(t - 30) < 35 * 60  # 21 minutes at this rate
+
+    restored = Cook.from_dict(cook.as_dict())
+    assert restored.on_heat_at == 630.0
+
+    # Started with the meat already on, or with a fixed grill probe: no wait.
+    hot = Cook(name="Steak", stages=build_stages(None), target=60.0, grill_follows_meat=True)
+    hot.start(0.0)
+    hot.update(0.0, 20.0, 150.0)
+    assert hot.on_heat_at == 0.0
+    fixed = Cook(name="Steak", stages=build_stages(None), target=60.0)
+    fixed.start(0.0)
+    fixed.update(0.0, 20.0, 25.0)
+    assert not fixed.waiting
+
+
 def test_shown_estimate_jumps_to_a_very_different_one():
     cook = Cook(name="Steak", stages=build_stages(None), target=60.0)
     cook.start(0.0)
