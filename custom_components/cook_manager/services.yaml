@@ -88,6 +88,17 @@ next_stage:
           max: 8
           mode: box
 
+previous_stage:
+  fields:
+    slot:
+      required: true
+      example: 1
+      selector:
+        number:
+          min: 1
+          max: 8
+          mode: box
+
 reload_recipes:
 
 configure_cook:

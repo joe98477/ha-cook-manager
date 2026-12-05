@@ -12,7 +12,9 @@ was not on yet, or the grill was still being lit), and no estimate is given
 while the grill is colder than the target.
 
 Low-and-slow cooks stall (evaporative cooling, roughly 60-80 C). During a
-stall no estimate is given; a number would be wrong.
+stall no estimate is given; a number would be wrong. Meat that has not risen
+at all for a quarter of an hour counts as stalled at any temperature: the fire
+is going out, or the meat is off the heat.
 """
 
 from __future__ import annotations
@@ -108,7 +110,8 @@ def estimate_remaining(samples: list[Sample], target: float, now: float) -> Esti
     if stalled:
         return Estimate(None, rate, stalled=True, method="stalled")
     if rate < MIN_RATE_PER_HOUR:
-        return Estimate(None, rate, method="flat")
+        held = span >= STALL_SPAN_SECONDS
+        return Estimate(None, rate, stalled=held, method="stalled" if held else "flat")
     if current >= target:
         return Estimate(0.0, rate, method="reached")
 

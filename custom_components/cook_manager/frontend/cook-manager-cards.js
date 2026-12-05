@@ -30,6 +30,7 @@ const SLOT_DEFAULTS = (n) => ({
   start: `button.cook_${n}_start`,
   stop: `button.cook_${n}_stop`,
   next_stage: `button.cook_${n}_next_stage`,
+  previous_stage: `button.cook_${n}_previous_stage`,
 });
 
 const IKAMAND_DEFAULTS = {
@@ -395,7 +396,7 @@ class CookManagerCookCard extends CookManagerBase {
     const parts = Object.values(ids).map((id) => {
       const s = this._state(id);
       const a = s ? s.attributes : null;
-      return s ? [s.state, a.options, a.stage, a.grill_state, a.stalled, a.probe_lost, a.lid_open, a.awaiting_pull, a.waiting, a.cook_name, a.target, a.notify, a.notify_summary, a.notify_choices, a.alerts] : null;
+      return s ? [s.state, a.options, a.stage, a.grill_state, a.stalled, a.probe_lost, a.lid_open, a.awaiting_pull, a.waiting, a.off_heat, a.cook_name, a.target, a.notify, a.notify_summary, a.notify_choices, a.alerts] : null;
     });
     return JSON.stringify([parts, this._history ? this._history.stamp : 0, this._settings]);
   }
@@ -588,6 +589,7 @@ class CookManagerCookCard extends CookManagerBase {
     if (a.awaiting_pull) banners.push(`<div class="banner done"><ha-icon icon="mdi:fire-off"></ha-icon>At temperature. Take it off; the rest starts when it leaves the heat.</div>`);
     if (a.probe_lost) banners.push(`<div class="banner bad"><ha-icon icon="mdi:alert"></ha-icon>No reading from the meat probe.</div>`);
     if (a.waiting) banners.push(`<div class="banner note">Ready. The time estimate starts when the meat goes on the grill.</div>`);
+    if (a.off_heat) banners.push(`<div class="banner note">Off the grill. The cook carries on when it goes back on; press Next stage if it is finished.</div>`);
     if (a.stalled) banners.push(`<div class="banner note">In the stall. No time estimate until the temperature climbs again.</div>`);
 
     const grillWarn = ["low", "high"].includes(a.grill_state);
@@ -596,7 +598,7 @@ class CookManagerCookCard extends CookManagerBase {
         <div class="stat${grillWarn ? " warn" : ""}"><div class="l">Grill</div><div class="v">${deg(grill)}</div>
           <div class="s">${grillTarget !== null ? `target ${deg(grillTarget)}` : "no target"}${a.lid_open ? " · lid open" : grillWarn ? ` · ${a.grill_state}` : ""}</div></div>
         <div class="stat"><div class="l">${timeLabel}</div><div class="v">${state === "done" ? "0 min" : duration(remaining)}</div>
-          <div class="s">${clock(finish) && remaining !== null ? `about ${clock(finish)}` : a.stalled ? "stalled" : state === "done" ? "finished" : a.waiting ? "not on the grill yet" : "working it out"}</div></div>
+          <div class="s">${clock(finish) && remaining !== null ? `about ${clock(finish)}` : a.stalled ? "stalled" : state === "done" ? "finished" : a.waiting ? "not on the grill yet" : a.off_heat ? "off the grill" : "working it out"}</div></div>
         <div class="stat"><div class="l">Rate</div><div class="v">${a.rate_per_hour !== null && a.rate_per_hour !== undefined ? `${a.rate_per_hour > 0 ? "+" : ""}${Math.round(a.rate_per_hour)}°` : "--"}</div>
           <div class="s">per hour</div></div>
       </div>`;
@@ -605,6 +607,8 @@ class CookManagerCookCard extends CookManagerBase {
       ? `<div class="stages">${a.stages.map((s, i) => `<span class="stage${i + 1 === a.stage_number ? " now" : i + 1 < a.stage_number ? " past" : ""}">${esc(s)}</span>`).join("")}</div>`
       : "";
     const moreStages = (a.stage_number || 1) < (a.stage_count || 1) || a.awaiting_pull;
+    // Back to cooking: from a rest that began too soon, or a cook that finished short.
+    const canGoBack = state === "resting" || state === "done";
 
     return `
       <div class="head"><ha-icon icon="mdi:grill"></ha-icon><div class="title">${esc(name)}</div><span class="pill ${pill[0]}">${pill[1]}</span>${this._cog()}</div>
@@ -616,6 +620,7 @@ class CookManagerCookCard extends CookManagerBase {
       ${stages}
       ${state === "cooking" ? `<div class="grid2">${this._stepper(e.target, "Meat target", "°")}${this._stepper(e.grill_target, "Grill target", "°")}</div>` : ""}
       <div class="actions">
+        ${canGoBack ? `<button class="btn" data-press="${e.previous_stage}" data-confirm="Go back to cooking?"><ha-icon icon="mdi:skip-previous"></ha-icon>Back to cooking</button>` : ""}
         ${moreStages ? `<button class="btn" data-press="${e.next_stage}"><ha-icon icon="mdi:skip-next"></ha-icon>Next stage</button>` : ""}
         ${state === "done"
           ? `<button class="btn go" data-press="${e.stop}"><ha-icon icon="mdi:check"></ha-icon>Finish</button>`
@@ -778,6 +783,7 @@ class CookManagerSummaryCard extends CookManagerBase {
         else if (state === "resting") what = remaining !== null ? `Resting · ${duration(remaining)} left` : "Resting";
         else if (a.stalled) what = "In the stall";
         else if (a.waiting) what = "Waiting for the meat to go on";
+        else if (a.off_heat) what = "Off the grill · waiting for it to go back on";
         else if (remaining !== null) what = `${duration(remaining)} left${clock(finish) ? ` · about ${clock(finish)}` : ""}`;
         else what = "Cooking · working out the time";
         if (!tone && ["low", "high"].includes(a.grill_state)) [what, tone] = [`Grill ${a.grill_state} · ${what}`, "bad"];

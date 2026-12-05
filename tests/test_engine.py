@@ -206,23 +206,25 @@ def test_staged_cook_changes_grill_target():
     assert cook.status == CookStatus.RESTING
 
 
-def test_stage_notify_message_is_sent_on_entering_the_stage():
+def test_stage_notify_message_is_sent_when_the_stage_ends():
     recipe = parse_recipe(
         {
             "id": "two",
             "target": 60,
             "stages": [
-                {"id": "a", "until": {"meat_temp": 40}},
-                {"id": "b", "until": {"meat_temp": "pull"}, "notify": "Turn it over"},
+                {"id": "a", "until": {"meat_temp": 40}, "notify": "Turn it over"},
+                {"id": "b", "until": {"meat_temp": "pull"}},
             ],
         }
     )
     cook = Cook(name="Two", stages=build_stages(recipe), target=60)
-    cook.start(0)
+    started = cook.start(0)
+    # Nothing to do yet: the start names the stage and is not sent to a phone.
+    assert started[-1].message == "Two: A" and not started[-1].notify
     events, _ = run(cook, 0, 60, lambda s: 41.0)
     stage_event = next(event for event in events if event.type == cook_mod.EVENT_STAGE)
     assert stage_event.message == "Two: Turn it over"
-    assert stage_event.notify
+    assert stage_event.notify and stage_event.data["stage"] == "b"
 
 
 def test_grill_alerts_and_recovery():
@@ -321,13 +323,302 @@ def test_rest_waits_for_the_meat_to_come_off():
     assert t - off <= 150
 
 
-def test_pulled_early_goes_to_rest():
+def test_pulled_a_little_early_goes_to_rest():
     cook = Cook(name="Steak", stages=build_stages(None, rest_minutes=5), target=54, grill_follows_meat=True)
     cook.start(0)
-    events, t = run(cook, 0, 900, lambda s: 40.0 + s / 100, lambda s: _ambient(s, 300), until=CookStatus.RESTING)
+    # 50 to 52 degrees when it comes off: within 5 of the target, so it is finished.
+    events, t = run(cook, 0, 900, lambda s: 47.0 + s / 100, lambda s: _ambient(s, 300), until=CookStatus.RESTING)
     assert cook.status == CookStatus.RESTING
     assert cook_mod.EVENT_TARGET not in types(events)
     assert 300 + 150 <= t <= 300 + 240
+
+
+def _out_fall(seconds):
+    """Sharp at first, as the lid opens and the meat comes out, then slow in the open air."""
+    return min(seconds * 0.15, 25.0 + seconds * 0.02)
+
+
+def _wrap_ambient(s, off_at, back_at, hot=110.0, wrapped=95.0):
+    """Hot, then falling while the meat is out, then back on reading lower under the wrap."""
+    if s < off_at:
+        return hot
+    if s < back_at:
+        return hot - _out_fall(s - off_at)
+    low = hot - _out_fall(back_at - off_at)
+    return min(wrapped, low + (s - back_at) * 0.03)
+
+
+def test_taken_off_to_wrap_far_from_the_target_waits_and_carries_on():
+    cook = Cook(name="Ribs", stages=build_stages(None, rest_minutes=30), target=95, grill_target=120, grill_follows_meat=True)
+    cook.start(0)
+    run(cook, 0, 1200, lambda s: 60.0 + s / 120, lambda s: 110.0)
+    # Out at 1500 for eight minutes at about 72 degrees, 23 short of the target.
+    meat = lambda s: min(60.0 + s / 120, 72.0) if s < 2100 else 72.0 + (s - 2100) / 200  # noqa: E731
+    events, t = run(cook, 1200, 720, meat_fn=lambda s: meat(1200 + s), grill_fn=lambda s: _wrap_ambient(1200 + s, 1500, 1980))
+    off = next(event for event in events if event.type == cook_mod.EVENT_OFF_HEAT)
+    assert off.data["finished"] is False and "waiting for it to go back on" in off.message
+    assert cook.status == CookStatus.COOKING and cook.off_heat and cook.grill_state is None
+    assert cook.estimate.method == "off_heat"
+    again = Cook.from_dict(json.loads(json.dumps(cook.as_dict())))
+    assert again.off_heat and again.off_heat_since == cook.off_heat_since
+    # Back on: the ambient climbs again, still well under where it was.
+    events, t = run(cook, t, 1800, meat_fn=lambda s: meat(t + s), grill_fn=lambda s: _wrap_ambient(t + s, 1500, 1980))
+    back = [event for event in events if event.type == cook_mod.EVENT_ON_HEAT]
+    assert len(back) == 1 and back[0].data["returned"]
+    assert cook.status == CookStatus.COOKING and not cook.off_heat and cook.ambient_covered
+    # Under the wrap the ambient reads 95 against a target of 120: no grill-low alert.
+    assert cook_mod.EVENT_GRILL_LOW not in types(events) and cook.grill_state == "ok"
+    assert cook.estimate.method == "linear" and cook.remaining_seconds(t) is not None
+    assert Cook.from_dict(json.loads(json.dumps(cook.as_dict()))).ambient_covered
+
+
+def test_taken_off_far_from_the_target_and_never_back_is_resting_after_half_an_hour():
+    cook = Cook(name="Brisket", stages=build_stages(None, rest_minutes=60), target=93, grill_follows_meat=True)
+    cook.start(0)
+    events, t = run(cook, 0, 3600, lambda s: 83.0, lambda s: _ambient(s, 300), until=CookStatus.RESTING)
+    assert cook.status == CookStatus.RESTING
+    assert 300 + 30 * 60 <= t <= 300 + 31 * 60 + 30
+    assert abs(cook.stage_started_at - 300) <= 45  # the rest is timed from when it came off
+    # Next stage does the same at once.
+    cook = Cook(name="Brisket", stages=build_stages(None, rest_minutes=60), target=93, grill_follows_meat=True)
+    cook.start(0)
+    run(cook, 0, 600, lambda s: 83.0, lambda s: _ambient(s, 300))
+    assert cook.off_heat
+    cook.next_stage(615)
+    assert cook.status == CookStatus.RESTING and abs(cook.stage_started_at - 300) <= 45
+
+
+def test_wrapping_in_an_earlier_stage_waits_and_marks_the_probe_covered():
+    recipe = load_builtin()["beef_brisket"]
+    assert [stage.wrapped for stage in recipe.stages] == [False, True, False]
+    cook = Cook(name="Brisket", stages=build_stages(recipe), target=93, grill_follows_meat=True)
+    cook.start(0)
+    events, t = run(cook, 0, 1500, lambda s: 64.0, lambda s: _wrap_ambient(s, 600, 1000))
+    assert [e.type for e in events if e.type in (cook_mod.EVENT_OFF_HEAT, cook_mod.EVENT_ON_HEAT)] == [
+        cook_mod.EVENT_ON_HEAT,  # on the grill at the start
+        cook_mod.EVENT_OFF_HEAT,
+        cook_mod.EVENT_ON_HEAT,
+    ]
+    assert cook.stage.id == "smoke" and cook.ambient_covered
+    # A wrapped stage covers the probe without the meat being seen to come off.
+    cook = Cook(name="Brisket", stages=build_stages(recipe), target=93, grill_follows_meat=True)
+    cook.start(0)
+    run(cook, 0, 300, lambda s: 71.0, lambda s: 118.0)
+    assert cook.stage.id == "wrapped" and cook.ambient_covered
+    # A pit probe that stays in the grill is never covered.
+    cook = Cook(name="Brisket", stages=build_stages(recipe), target=93)
+    cook.start(0)
+    run(cook, 0, 300, lambda s: 71.0, lambda s: 118.0)
+    assert cook.stage.id == "wrapped" and not cook.ambient_covered
+
+
+def test_rest_begun_too_soon_goes_back_to_cooking():
+    stages = build_stages(None, rest_minutes=30)
+    cook = Cook(name="Ribs", stages=stages, target=95, grill_target=120, grill_follows_meat=True)
+    cook.start(0)
+    run(cook, 0, 600, lambda s: 71.0, lambda s: 110.0)
+    cook.next_stage(615)
+    assert cook.status == CookStatus.RESTING
+    # Resting on the bench: the ambient is down and stays down, so nothing changes.
+    events, t = run(cook, 630, 300, lambda s: 71.0, lambda s: 45.0)
+    assert cook.status == CookStatus.RESTING
+    # Back in the heat, 24 degrees short: cooking again.
+    events, t = run(cook, t, 300, lambda s: 71.0, lambda s: 100.0, until=CookStatus.COOKING)
+    assert cook.status == CookStatus.COOKING and cook.stage.id == "cook"
+    stage_event = next(event for event in events if event.type == cook_mod.EVENT_STAGE)
+    assert stage_event.data["resumed"] and stage_event.notify
+    # A rest at temperature stays a rest, however warm it is kept.
+    cook = Cook(name="Ribs", stages=stages, target=95, grill_follows_meat=True)
+    cook.start(0)
+    run(cook, 0, 120, lambda s: 96.0, lambda s: 110.0)
+    cook.next_stage(135)
+    run(cook, 150, 300, lambda s: 96.0, lambda s: 45.0)
+    run(cook, 465, 300, lambda s: 93.0, lambda s: 120.0)
+    assert cook.status == CookStatus.RESTING
+
+
+def test_previous_stage_brings_back_a_rest_or_a_finished_cook():
+    cook = Cook(name="Ribs", stages=build_stages(None, rest_minutes=5), target=95)
+    assert cook.previous_stage(0) == []  # idle
+    cook.start(0)
+    assert cook.previous_stage(10) == []  # nothing before the first stage
+    run(cook, 0, 60, lambda s: 71.0, lambda s: 110.0)
+    cook.next_stage(75)
+    assert cook.status == CookStatus.RESTING
+    events = cook.previous_stage(90)
+    assert cook.status == CookStatus.COOKING and cook.stage.id == "cook"
+    assert events[0].type == cook_mod.EVENT_STAGE and events[0].data["resumed"]
+    cook.next_stage(100)
+    run(cook, 100, 400, lambda s: 71.0, lambda s: 110.0)
+    assert cook.status == CookStatus.DONE and cook.finished_at is not None
+    cook.previous_stage(600)
+    assert cook.status == CookStatus.COOKING and cook.stage.id == "cook" and cook.finished_at is None
+    events, _ = run(cook, 615, 60, lambda s: 96.0, lambda s: 110.0)
+    assert cook_mod.EVENT_TARGET in types(events) and cook.status == CookStatus.RESTING
+
+
+def test_probe_taken_out_at_temperature_starts_the_rest():
+    cook = Cook(name="Ribs", stages=build_stages(None, rest_minutes=30), target=95, grill_follows_meat=True)
+    cook.start(0)
+    run(cook, 0, 120, lambda s: 96.0, lambda s: 110.0)
+    assert cook.awaiting_pull
+    events, t = run(cook, 135, 300, lambda s: None, lambda s: None, until=CookStatus.RESTING)
+    assert cook.status == CookStatus.RESTING
+    assert cook.stage_started_at <= 135  # timed from the last reading
+
+
+def test_grill_that_never_reaches_a_new_target_is_reported_low():
+    recipe = load_builtin()["beef_brisket"]
+    cook = Cook(name="Brisket", stages=build_stages(recipe), target=93)
+    cook.start(0)
+    run(cook, 0, 600, lambda s: 60.0, lambda s: 120.0)
+    # Wrapped: the target goes to 135 and the pit sits at 112, a fixed pit probe.
+    events, t = run(cook, 615, 29 * 60, lambda s: 71.0, lambda s: 112.0)
+    assert cook.stage.id == "wrapped" and cook.grill_target == 135
+    assert cook_mod.EVENT_GRILL_LOW not in types(events) and cook.grill_state is None
+    events, t = run(cook, t, 20 * 60, lambda s: 72.0, lambda s: 112.0)
+    assert types(events).count(cook_mod.EVENT_GRILL_LOW) == 2  # at half an hour, again 15 minutes on
+    assert cook.grill_state == "low"
+    # Still climbing after half an hour: no alert while it gains three degrees in ten minutes.
+    cook = Cook(name="Roast", stages=build_stages(None), target=90, grill_target=150)
+    cook.start(0)
+    events, t = run(cook, 0, 50 * 60, lambda s: 20.0, lambda s: 40.0 + s / 40)
+    assert cook_mod.EVENT_GRILL_LOW not in types(events)
+    assert cook_mod.EVENT_GRILL_READY not in types(events)
+
+
+def test_wireless_probe_has_more_room_under_the_grill_target():
+    # 102 against a target of 120 with 15 of tolerance: low for a pit probe...
+    cook = Cook(name="Brisket", stages=build_stages(None), target=93, grill_target=120)
+    cook.start(0)
+    run(cook, 0, 300, lambda s: 20.0, lambda s: 120.0)
+    events, _ = run(cook, 315, 600, lambda s: 21.0, lambda s: 102.0)
+    assert cook_mod.EVENT_GRILL_LOW in types(events)
+    # ...and fine for a probe that sits by the meat and reads under the pit.
+    cook = Cook(name="Brisket", stages=build_stages(None), target=93, grill_target=120, grill_follows_meat=True)
+    cook.start(0)
+    events, _ = run(cook, 0, 3600, lambda s: 20.0 + s / 200, lambda s: 102.0)
+    assert cook_mod.EVENT_GRILL_READY in types(events)
+    assert cook_mod.EVENT_GRILL_LOW not in types(events) and cook.grill_state == "ok"
+    events, _ = run(cook, 3615, 600, lambda s: 40.0, lambda s: 92.0)
+    assert cook_mod.EVENT_GRILL_LOW in types(events)
+
+
+def test_fuel_running_out_is_reported_from_the_fall_under_a_wrap():
+    recipe = load_builtin()["beef_brisket"]
+    cook = Cook(name="Brisket", stages=build_stages(recipe), target=93, grill_follows_meat=True)
+    cook.start(0)
+    run(cook, 0, 300, lambda s: 71.0, lambda s: 118.0)
+    assert cook.stage.id == "wrapped" and cook.grill_target == 135
+    # Steady at 115 under the wrap, 20 under the target: nothing to report.
+    events, t = run(cook, 315, 3600, lambda s: 72.0 + s / 600, lambda s: 115.0)
+    assert not {cook_mod.EVENT_GRILL_LOW, cook_mod.EVENT_GRILL_FALLING} & set(types(events))
+    assert cook.grill_state == "ok"
+    # Nine degrees an hour down, as the charcoal goes.
+    events, t = run(cook, t, 2.5 * 3600, lambda s: 78.0, lambda s: 115.0 - s / 400)
+    falling = [event for event in events if event.type == cook_mod.EVENT_GRILL_FALLING]
+    assert len(falling) == 2 and "Check the fuel" in falling[0].message
+    assert falling[0].data["before"] == 115.0 and falling[0].data["temperature"] <= 105.0
+    assert cook.grill_state == "low"
+    # More charcoal: it climbs again.
+    events, t = run(cook, t, 900, lambda s: 78.0, lambda s: 92.0 + s / 60)
+    assert cook_mod.EVENT_GRILL_OK in types(events) and cook.grill_state == "ok"
+    # A lid opening is not a slow fall.
+    cook = Cook(name="Brisket", stages=build_stages(recipe), target=93, grill_follows_meat=True)
+    cook.start(0)
+    run(cook, 0, 300, lambda s: 71.0, lambda s: 118.0)
+    events, _ = run(cook, 315, 3600, lambda s: 72.0, lambda s: 90.0 if 1800 <= s < 1890 else 118.0)
+    assert cook_mod.EVENT_LID_OPEN in types(events) and cook_mod.EVENT_GRILL_FALLING not in types(events)
+
+
+def test_meat_that_stops_rising_above_the_stall_band_is_stalled():
+    flat = [(float(t), 83.0, 100.0) for t in range(0, 1501, 30)]
+    estimate = estimate_remaining(flat, 93.0, 1500.0)
+    assert estimate.stalled and estimate.seconds is None
+    # Flat for ten minutes only is not yet a stall.
+    assert not estimate_remaining(flat[:21], 93.0, 600.0).stalled
+    cook = Cook(name="Brisket", stages=build_stages(None), target=93, grill_target=120)
+    cook.start(0)
+    run(cook, 0, 1200, lambda s: 70.0 + s / 90, lambda s: 120.0)
+    events, _ = run(cook, 1215, 1800, lambda s: 83.0, lambda s: 120.0)
+    assert types(events).count(cook_mod.EVENT_STALLED) == 1 and cook.stalled
+
+
+RECORDED = Path(__file__).parent / "data" / "cooks_2026_12_05.json"
+
+
+def _replay(recorded, key, columns, recipe_id):
+    """Run one of the recorded cooks through the engine; returns [(seconds, event)] and the cook."""
+    setup = recorded[key]
+    rows = recorded["rows"]
+    recipe = load_builtin()[recipe_id]
+    cook = Cook(
+        name=key,
+        stages=build_stages(recipe),
+        target=setup["target"],
+        grill_target=setup.get("grill_target"),
+        grill_follows_meat=True,
+    )
+    log = [(setup["start"], event) for event in cook.start(setup["start"])]
+    change = setup.get("grill_target_change")
+    index = 0
+    t = setup["start"]
+    while cook.active and t < _clock(21, 46):
+        t += 15
+        while index + 1 < len(rows) and rows[index + 1][0] <= t:
+            index += 1
+        if change and t >= change[0]:
+            cook.set_grill_target(change[1], t)
+            change = None
+        log.extend((t, event) for event in cook.update(t, rows[index][columns[0]], rows[index][columns[1]]))
+    return log, cook
+
+
+def _at(log, kind, nth=0):
+    return [t for t, event in log if event.type == kind][nth]
+
+
+def _clock(hours, minutes):
+    return (hours * 60 + minutes - (14 * 60 + 55)) * 60  # seconds after 14:55, as in the recording
+
+
+def test_recorded_ribs_wrapped_part_way_carry_on_to_their_temperature():
+    """Short ribs taken off at 71 to wrap at 16:48 and put back; they reached 95 at 18:04."""
+    log, cook = _replay(json.loads(RECORDED.read_text(encoding="utf-8")), "ribs", (1, 2), "beef_short_ribs")
+    kinds = [event.type for _, event in log]
+    off = next(event for _, event in log if event.type == cook_mod.EVENT_OFF_HEAT)
+    assert off.data["finished"] is False and off.data["temperature"] == 71.0
+    assert _clock(16, 49) <= _at(log, cook_mod.EVENT_OFF_HEAT) <= _clock(16, 52)
+    assert _clock(16, 55) <= _at(log, cook_mod.EVENT_ON_HEAT, 1) <= _clock(17, 2)  # back on, wrapped
+    # No rest until the meat is at temperature.
+    rest = next(t for t, event in log if event.type == cook_mod.EVENT_STAGE and event.data["rest"])
+    assert _clock(18, 2) <= _at(log, cook_mod.EVENT_TARGET) <= _clock(18, 5) < rest <= _clock(18, 10)
+    assert cook.max_meat == 95.0
+    # The probe by the meat read 105 to 121 against a target of 120 to 125: no grill alerts.
+    assert not {cook_mod.EVENT_GRILL_LOW, cook_mod.EVENT_GRILL_FALLING} & set(kinds)
+
+
+def test_recorded_brisket_reports_the_fire_going_out():
+    """Brisket wrapped at 18:03; the charcoal ran out from 18:20 and it came off at 83 at 20:42."""
+    log, cook = _replay(json.loads(RECORDED.read_text(encoding="utf-8")), "brisket", (3, 4), "beef_brisket")
+    kinds = [event.type for _, event in log]
+    # Its probe read 101 to 105 against a target of 120 for two hours: not worth seven alerts.
+    assert cook_mod.EVENT_GRILL_LOW not in kinds
+    # Off for under three minutes to wrap: the cook waits, then carries on.
+    assert _clock(18, 2) <= _at(log, cook_mod.EVENT_OFF_HEAT) <= _clock(18, 4)
+    assert _at(log, cook_mod.EVENT_ON_HEAT, 1) <= _clock(18, 7)
+    wrapped = next((t, event) for t, event in log if event.type == cook_mod.EVENT_STAGE and event.data["stage"] == "wrapped")
+    assert wrapped[1].message.endswith("Wrap the brisket") and _clock(18, 36) <= wrapped[0] <= _clock(18, 39)
+    # The fall from 120 to 98 over two hours is reported, twice, well before it came off.
+    falling = [t for t, event in log if event.type == cook_mod.EVENT_GRILL_FALLING]
+    assert len(falling) == 2 and _clock(19, 15) <= falling[0] <= _clock(19, 40) and falling[1] <= _clock(20, 35)
+    assert _clock(20, 30) <= _at(log, cook_mod.EVENT_STALLED) <= _clock(20, 40)
+    # Taken off ten short and not put back: resting after half an hour, timed from when it came off.
+    last_off = [event for _, event in log if event.type == cook_mod.EVENT_OFF_HEAT][-1]
+    assert last_off.data["finished"] is False and last_off.data["temperature"] in (81.0, 82.0, 83.0)
+    rest = next(t for t, event in log if event.type == cook_mod.EVENT_STAGE and event.data["rest"])
+    assert _clock(21, 10) <= rest <= _clock(21, 15)
+    assert _clock(21, 40) <= _at(log, cook_mod.EVENT_DONE) <= _clock(21, 44)
 
 
 def test_lid_open_recovers_and_fixed_pit_probe_never_means_off_heat():

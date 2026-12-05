@@ -171,6 +171,9 @@
       },
       "next_stage": {
         "name": "Next stage"
+      },
+      "previous_stage": {
+        "name": "Previous stage"
       }
     },
     "text": {
@@ -270,6 +273,16 @@
         "alerts": {
           "name": "Alerts",
           "description": "List of alerts to send: approaching, target_reached, stage_started, done, grill_ready, grill_band, grill_recovered, probe, stalled. Leave empty to go back to the setup default."
+        }
+      }
+    },
+    "previous_stage": {
+      "name": "Previous stage",
+      "description": "Move the cook in a slot back a stage: out of a rest that began too soon, or a finished cook back to cooking.",
+      "fields": {
+        "slot": {
+          "name": "Slot",
+          "description": "Cook slot number."
         }
       }
     }

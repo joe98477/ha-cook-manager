@@ -19,9 +19,10 @@ A recipe is a plain mapping (loaded from YAML by the caller):
         name: Smoke
         grill_temp: 120
         until: {meat_temp: 70}
-        notify: Wrap the brisket
+        notify: Wrap the brisket   # sent when this stage ends
       - id: wrapped
         name: Wrapped
+        wrapped: true              # the meat is wrapped: a probe's own ambient sensor reads low
         grill_temp: 135
         until: {meat_temp: pull}
       - id: rest
@@ -69,8 +70,9 @@ class Stage:
     until_kind: str
     until_value: float | str | None = None
     grill_temp: float | None = None
-    notify: str | None = None
+    notify: str | None = None  # sent when the stage ends, in place of the next stage's name
     rest: bool = False
+    wrapped: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -81,6 +83,7 @@ class Stage:
             "grill_temp": self.grill_temp,
             "notify": self.notify,
             "rest": self.rest,
+            "wrapped": self.wrapped,
         }
 
     @classmethod
@@ -93,6 +96,7 @@ class Stage:
             grill_temp=data.get("grill_temp"),
             notify=data.get("notify"),
             rest=bool(data.get("rest", False)),
+            wrapped=bool(data.get("wrapped", False)),
         )
 
 
@@ -161,6 +165,7 @@ def _parse_stage(raw: Any, index: int) -> Stage:
         grill_temp=_number(raw.get("grill_temp"), f"stage '{stage_id}' grill_temp", allow_none=True),
         notify=str(raw["notify"]) if raw.get("notify") else None,
         rest=bool(raw.get("rest", False)),
+        wrapped=bool(raw.get("wrapped", False)),
     )
 
 

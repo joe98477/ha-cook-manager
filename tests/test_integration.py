@@ -197,6 +197,67 @@ async def test_cook_end_to_end(hass: HomeAssistant, hass_ws_client) -> None:
     assert "target_reached" in [event["type"] for event in record["events"]]
 
 
+async def test_previous_stage_brings_a_finished_cook_back(hass: HomeAssistant) -> None:
+    entry = await setup(hass)
+    manager = entry.runtime_data
+    climate = async_mock_service(hass, "climate", "set_temperature")
+    clock = {"now": 1_000_000.0}
+    with patch("custom_components.cook_manager.manager.time.time", side_effect=lambda: clock["now"]), patch(
+        "custom_components.cook_manager.sensor.time.time", side_effect=lambda: clock["now"]
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            "start_cook",
+            {
+                "slot": 1,
+                "name": "Roast",
+                "probe": "sensor.probe_a",
+                "grill_probe": "climate.pit",
+                "grill_controller": "climate.pit",
+                "recipe": "beef_roast",
+                "doneness": "medium",
+            },
+            blocking=True,
+        )
+
+        async def tick(seconds: float, meat: str) -> None:
+            clock["now"] += seconds
+            set_probes(hass, a=meat, pit=160)
+            await manager._async_tick()
+            await hass.async_block_till_done()
+
+        for _ in range(8):
+            await tick(15, "40")
+        # Moved on by hand 19 degrees short, and left until the rest ran out.
+        await hass.services.async_call("button", "press", {"entity_id": "button.cook_1_next_stage"}, blocking=True)
+        assert hass.states.get("sensor.cook_1").state == "resting"
+        await tick(20 * 60 + 15, "41")
+        assert hass.states.get("sensor.cook_1").state == "done"
+        assert len(manager.history) == 1 and manager.history[0]["max_meat"] == 41.0
+
+        calls = len(climate)
+        await hass.services.async_call("button", "press", {"entity_id": "button.cook_1_previous_stage"}, blocking=True)
+        await hass.async_block_till_done()
+        assert hass.states.get("sensor.cook_1").state == "cooking"
+        assert hass.states.get("sensor.cook_1_stage").state == "Cook"
+        # The controller is given its target again.
+        assert len(climate) == calls + 1 and climate[-1].data == {"entity_id": "climate.pit", "temperature": 160}
+
+        for _ in range(4):
+            await tick(15, "59.5")
+        assert hass.states.get("sensor.cook_1").state == "resting"
+        # The service does the same from a rest.
+        await hass.services.async_call(DOMAIN, "previous_stage", {"slot": 1}, blocking=True)
+        assert hass.states.get("sensor.cook_1").state == "cooking"
+        for _ in range(4):
+            await tick(15, "60")
+        await tick(20 * 60 + 15, "61")
+        assert hass.states.get("sensor.cook_1").state == "done"
+
+    # Finished twice, in the history once, with the whole cook.
+    assert len(manager.history) == 1 and manager.history[0]["max_meat"] == 61.0
+
+
 async def test_cook_survives_reload(hass: HomeAssistant) -> None:
     entry = await setup(hass)
     await hass.services.async_call(

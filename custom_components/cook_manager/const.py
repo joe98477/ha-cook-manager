@@ -37,7 +37,7 @@ ALERT_GROUPS: dict[str, tuple[str, ...]] = {
     "stage_started": ("stage_started",),
     "done": ("done",),
     "grill_ready": ("grill_ready",),
-    "grill_band": ("grill_low", "grill_high"),
+    "grill_band": ("grill_low", "grill_high", "grill_falling"),
     "grill_recovered": ("grill_recovered",),
     "probe": ("probe_lost", "probe_restored"),
     "stalled": ("stalled",),
@@ -98,5 +98,6 @@ CARDS_URL = f"/{DOMAIN}/{CARDS_FILE}"
 SERVICE_START = "start_cook"
 SERVICE_STOP = "stop_cook"
 SERVICE_NEXT_STAGE = "next_stage"
+SERVICE_PREVIOUS_STAGE = "previous_stage"
 SERVICE_RELOAD_RECIPES = "reload_recipes"
 SERVICE_CONFIGURE = "configure_cook"
