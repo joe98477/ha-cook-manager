@@ -221,7 +221,11 @@ If the person has no phone that can be found, or the cook was started by an auto
 "everyone" list is used.
 
 On phones with the Home Assistant app each cook has one notification that updates in place and is
-removed when the cook is stopped. The title starts with an emoji for the kind of meat, and on
+removed when the cook is stopped. Between alerts it is kept up to date: the first line is where
+the cook stands now ("Meat 52° of 73°, about 12 min · grill 141°"), and under it the last alert
+with its time. It is refreshed without sound, every minute in the last half hour of the cook or
+the rest and every five minutes before that, and only when something has changed (phones take a
+limited number of pushes a day). Swipe it away on Android and it stays away until the next alert. The title starts with an emoji for the kind of meat, and on
 Android the notification icon matches it (steak, drumstick, fish, pig, sheep; a grill for a cook
 without a recipe). A recipe can set its own with `icon` and `emoji`. "Target reached", "done" and "probe lost" are sent as
 time-sensitive on iOS and on their own high-importance channel ("Cook alerts") on Android; whether

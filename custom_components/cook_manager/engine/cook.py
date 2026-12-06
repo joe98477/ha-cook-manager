@@ -372,6 +372,41 @@ class Cook:
             return None
         return max(self.eta_seconds - (now - self.eta_at), 0.0)
 
+    def status_line(self, now: float) -> str | None:
+        """Where the cook stands, in one line: for a notification that is kept up to date."""
+        if not self.active:
+            return None
+        left = self.remaining_seconds(now)
+        if left is None:
+            time_left = None
+        else:
+            minutes = max(round(left / 60), 1)
+            time_left = f"{minutes} min" if minutes < 90 else f"{minutes // 60} h {minutes % 60:02d} min"
+        meat = f"{self._t(self.meat)}°" if self.meat is not None and not self.probe_lost else None
+        if self.status == CookStatus.RESTING:
+            parts = [f"Resting, {time_left} left" if time_left else "Resting"]
+            if meat:
+                parts.append(f"meat {meat}")
+            return " · ".join(parts)
+        if meat is None:
+            first = "No reading from the probe"
+        else:
+            first = f"Meat {meat} of {self._t(self.pull_temp)}°"
+            if self.waiting:
+                first += ", not on the grill yet"
+            elif self.off_heat:
+                first += ", off the grill"
+            elif self.awaiting_pull:
+                first += ", take it off"
+            elif self.stalled:
+                first += ", stalled"
+            elif time_left:
+                first += f", about {time_left}"
+        parts = [first]
+        if self.grill is not None and not (self.grill_follows_meat and (self.waiting or self.off_heat)):
+            parts.append(f"grill {self._t(self.grill)}°")
+        return " · ".join(parts)
+
     def progress(self) -> float | None:
         if self.status == CookStatus.DONE:
             return 100.0
