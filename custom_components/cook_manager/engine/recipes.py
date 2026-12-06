@@ -10,6 +10,7 @@ A recipe is a plain mapping (loaded from YAML by the caller):
     grill_temp: 120          # default grill target, optional
     carryover: 0             # pull this many degrees before the target
     rest_minutes: 60
+    turn_at: 40              # remind to turn the meat at this percent of its rise, optional
     safe_min: 63             # food-safety minimum, informational
     doneness:                # optional; first entry is the default
       - {id: sliced, name: Sliced, target: 93}
@@ -108,6 +109,7 @@ class Recipe:
     grill_temp: float | None = None
     carryover: float = 0.0
     rest_minutes: float = 0.0
+    turn_at: float | None = None  # percent of the rise to the pull temperature
     safe_min: float | None = None
     target: float | None = None
     doneness: tuple[Doneness, ...] = ()
@@ -202,6 +204,10 @@ def parse_recipe(raw: Any, *, source: str = "built-in") -> Recipe:
             raise RecipeError(f"{recipe_id}: duplicate stage id '{stage.id}'")
         seen.add(stage.id)
 
+    turn_at = _number(raw.get("turn_at"), f"{recipe_id}: turn_at", allow_none=True)
+    if turn_at is not None and not 10 <= turn_at <= 90:
+        raise RecipeError(f"{recipe_id}: turn_at is a percentage from 10 to 90")
+
     return Recipe(
         id=recipe_id,
         name=name,
@@ -209,6 +215,7 @@ def parse_recipe(raw: Any, *, source: str = "built-in") -> Recipe:
         grill_temp=_number(raw.get("grill_temp"), f"{recipe_id}: grill_temp", allow_none=True),
         carryover=_number(raw.get("carryover", 0), f"{recipe_id}: carryover") or 0.0,
         rest_minutes=_number(raw.get("rest_minutes", 0), f"{recipe_id}: rest_minutes") or 0.0,
+        turn_at=turn_at,
         safe_min=_number(raw.get("safe_min"), f"{recipe_id}: safe_min", allow_none=True),
         target=target,
         doneness=tuple(doneness),

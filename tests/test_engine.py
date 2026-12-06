@@ -287,7 +287,7 @@ def test_round_trip():
     assert restored.samples == cook.samples
     assert restored.stage.id == cook.stage.id
     record = restored.record()
-    assert record["format"] == 2
+    assert record["format"] == 3
     assert len(record["samples"]) == len(cook.samples)
     assert record["samples"][0][1] == 20
 
@@ -558,6 +558,148 @@ def test_meat_that_stops_rising_above_the_stall_band_is_stalled():
     run(cook, 0, 1200, lambda s: 70.0 + s / 90, lambda s: 120.0)
     events, _ = run(cook, 1215, 1800, lambda s: 83.0, lambda s: 120.0)
     assert types(events).count(cook_mod.EVENT_STALLED) == 1 and cook.stalled
+
+
+def _two_probe_cook(**kwargs):
+    """A wireless meat probe whose own ambient sensor sits beside a separate pit probe."""
+    options = {"stages": build_stages(None, rest_minutes=5), "target": 73, "grill_target": 150, "has_ambient": True}
+    options.update(kwargs)
+    cook = Cook(name="Chicken", **options)
+    cook.start(0)
+    return cook
+
+
+def run3(cook, start, seconds, meat_fn, grill_fn, ambient_fn, step=15, until=None):
+    """As `run`, with the meat probe's own ambient as a third reading."""
+    events = []
+    t = start
+    while t <= start + seconds and cook.active and cook.status != until:
+        events.extend(cook.update(t, meat_fn(t - start), grill_fn(t - start), None, ambient_fn(t - start)))
+        t += step
+    return events, t
+
+
+def test_pit_probe_with_the_meat_probes_ambient_waits_for_the_meat_to_go_on():
+    cook = _two_probe_cook()
+    # The pit is hot, the meat is on the bench with the probe in it.
+    events, t = run3(cook, 0, 720, lambda s: 6.0 + s / 400, lambda s: 150.0, lambda s: 18.0)
+    assert cook.waiting and cook.on_heat_at is None and cook.estimate.method == "waiting"
+    assert cook.remaining_seconds(t) is None
+    assert cook_mod.EVENT_GRILL_READY in types(events)  # the pit probe is watched from the start
+    # On it goes: the ambient climbs past the pit.
+    events, t = run3(cook, t, 600, lambda s: 8.0 + s / 35, lambda s: 150.0, lambda s: min(160.0, 18.0 + s))
+    on = next(event for event in events if event.type == cook_mod.EVENT_ON_HEAT)
+    assert not cook.waiting and abs(cook.on_heat_at - 750) <= 30 and cook.start_meat <= 10.0
+    assert on.data["grill"] >= 38.0
+    # The estimate is fitted from when it went on, so it is minutes and not hours.
+    assert cook.remaining_seconds(t) is not None and cook.remaining_seconds(t) < 45 * 60
+    again = Cook.from_dict(json.loads(json.dumps(cook.as_dict())))
+    assert again.has_ambient and again.sees_meat and not again.grill_follows_meat
+    assert cook.record()["columns"][5] == "ambient" and cook.record()["samples"][-1][5] == 160.0
+
+
+def test_pit_probe_with_ambient_tells_the_lid_from_the_meat_coming_off():
+    def pit(s):  # lid open from 600 to 690
+        return 100.0 if 600 <= s < 690 else 150.0
+
+    def near(s):  # the sensor by the meat feels it too, less
+        return 125.0 if 600 <= s < 690 else 160.0
+
+    cook = _two_probe_cook()
+    events, t = run3(cook, 0, 1200, lambda s: 30.0, pit, near)
+    assert types(events).count(cook_mod.EVENT_LID_OPEN) == 1 and types(events).count(cook_mod.EVENT_LID_CLOSED) == 1
+    assert cook_mod.EVENT_OFF_HEAT not in types(events) and not cook.off_heat
+    # A long look under the lid with the meat still on: both stay down together, still the lid.
+    cook = _two_probe_cook()
+    events, t = run3(
+        cook, 0, 1200, lambda s: 30.0, lambda s: 100.0 if s >= 600 else 150.0, lambda s: 118.0 if s >= 600 else 160.0
+    )
+    assert cook_mod.EVENT_OFF_HEAT not in types(events) and cook.status == CookStatus.COOKING
+    # At temperature: the alert, and the rest only once the ambient by the meat falls away
+    # while the pit recovers from the lid.
+    cook = _two_probe_cook()
+    events, t = run3(cook, 0, 300, lambda s: 20.0 + s / 10, lambda s: 150.0, lambda s: 160.0)
+    events, t = run3(cook, t, 120, lambda s: 74.0, lambda s: 150.0, lambda s: 160.0)
+    assert cook_mod.EVENT_TARGET in types(events) and cook.awaiting_pull and cook.status == CookStatus.COOKING
+    off = t + 30
+    events, t = run3(
+        cook,
+        t,
+        300,
+        lambda s: 75.0,
+        lambda s: 110.0 if 30 <= s < 90 else 150.0,
+        lambda s: max(30.0, 160.0 - max(s - 30, 0) * 0.8),
+        until=CookStatus.RESTING,
+    )
+    assert cook.status == CookStatus.RESTING and t - off <= 150
+    assert abs(cook.stage_started_at - off) <= 45
+
+
+def test_pit_probe_keeps_its_own_band_and_a_wrap_shows_on_the_ambient():
+    recipe = load_builtin()["beef_brisket"]
+    cook = _two_probe_cook(stages=build_stages(recipe), target=93, grill_target=120)
+    # Pit at 102 against 120 with 15 of tolerance: low, with no extra room. It is a pit probe.
+    events, t = run3(cook, 0, 300, lambda s: 20.0, lambda s: 120.0, lambda s: 125.0)
+    events, t = run3(cook, t, 600, lambda s: 21.0, lambda s: 102.0, lambda s: 105.0)
+    assert cook_mod.EVENT_GRILL_LOW in types(events) and cook.grill_state == "low"
+    assert not cook.wrapped
+    # Out to wrap at 64, back in: the cook waits and carries on, and the ambient now reads
+    # 25 under the pit. The grill alerts still go by the pit.
+    events, t = run3(cook, t, 600, lambda s: 64.0, lambda s: 120.0, lambda s: 125.0)
+    events, t = run3(cook, t, 420, lambda s: 64.0, lambda s: 120.0, lambda s: 125.0 - _out_fall(s))
+    assert cook.off_heat and cook.grill_state is None
+    events, t = run3(cook, t, 900, lambda s: 65.0, lambda s: 120.0, lambda s: min(100.0, 92.0 + s * 0.03))
+    assert not cook.off_heat and cook.wrapped and not cook.ambient_covered
+    assert cook.grill_state == "ok" and cook.estimate.method != "off_heat"
+    events, t = run3(cook, t, 600, lambda s: 66.0, lambda s: 100.0, lambda s: 80.0)
+    assert cook_mod.EVENT_GRILL_LOW in types(events)
+    # Never seen coming off, but 20 under the pit for ten minutes: wrapped as well.
+    cook = _two_probe_cook(target=93, grill_target=120)
+    events, t = run3(cook, 0, 300, lambda s: 20.0, lambda s: 120.0, lambda s: 125.0)
+    events, t = run3(cook, t, 540, lambda s: 30.0, lambda s: 120.0, lambda s: 100.0)
+    assert not cook.wrapped
+    events, t = run3(cook, t, 120, lambda s: 30.0, lambda s: 120.0, lambda s: 100.0)
+    assert cook.wrapped
+
+
+def test_turn_reminder_comes_at_forty_percent_of_the_rise():
+    recipes = load_builtin()
+    assert recipes["chicken_breast"].turn_at == 40 and recipes["beef_steak"].turn_at == 40
+    assert recipes["beef_brisket"].turn_at is None
+    with pytest.raises(RecipeError):
+        parse_recipe({"id": "x", "target": 60, "turn_at": 95})
+
+    def cooked(per_minute, **kwargs):
+        cook = _two_probe_cook(turn_at=0.4, **kwargs)
+        run3(cook, 0, 300, lambda s: 8.0, lambda s: 150.0, lambda s: 18.0)  # on the bench
+        events, _ = run3(cook, 315, 7200, lambda s: min(8.0 + s * per_minute / 60, 72.0), lambda s: 150.0, lambda s: 160.0)
+        turns = [event for event in events if event.type == cook_mod.EVENT_TURN]
+        assert len(turns) == 1 and cook.turned and "turn it over" in turns[0].message
+        return turns[0].data["temperature"], turns[0].data["fraction"]
+
+    # 8 to 73 degrees at 1.7 a minute, a chicken breast over a medium grill: 40 % is 34 degrees.
+    temperature, fraction = cooked(1.7)
+    assert 32.0 <= temperature <= 36.0 and 0.37 <= fraction <= 0.43
+    # Hot and fast: the centre is further behind, so earlier, but never under 30 %.
+    temperature, fraction = cooked(5.0)
+    assert 0.30 <= fraction <= 0.36
+    # Gentle heat: nearer to half-way, never over 50 %.
+    temperature, fraction = cooked(0.5)
+    assert 0.44 <= fraction <= 0.50
+    # No reminder without the recipe asking, in a rest, or for meat that went on nearly done.
+    cook = _two_probe_cook()
+    events, _ = run3(cook, 0, 3600, lambda s: 8.0 + s / 35, lambda s: 150.0, lambda s: 160.0)
+    assert cook_mod.EVENT_TURN not in types(events)
+    cook = _two_probe_cook(turn_at=0.4)
+    events, _ = run3(cook, 0, 600, lambda s: 65.0 + s / 60, lambda s: 150.0, lambda s: 160.0)
+    assert cook_mod.EVENT_TURN not in types(events)
+    # A probe with nothing to see the meat go on with: the rise is counted from Start.
+    cook = Cook(name="Steak", stages=build_stages(None, rest_minutes=5), target=54, turn_at=0.4)
+    cook.start(0)
+    events, _ = run(cook, 0, 900, lambda s: 6.0 + s / 15)
+    turn = next(event for event in events if event.type == cook_mod.EVENT_TURN)
+    assert 20.0 <= turn.data["temperature"] <= 30.0
+    assert Cook.from_dict(json.loads(json.dumps(cook.as_dict()))).turned
 
 
 RECORDED = Path(__file__).parent / "data" / "cooks_2026_12_05.json"

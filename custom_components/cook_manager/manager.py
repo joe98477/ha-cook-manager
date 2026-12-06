@@ -569,9 +569,18 @@ class CookManager:
         """True for a sensor that is some probe's ambient sensor."""
         return bool(entity_id) and any(self.ambient_for(probe) == entity_id for probe in self.probe_entities)
 
+    def meat_ambient(self, slot: Slot) -> str | None:
+        """The meat probe's own ambient sensor, when the slot's grill probe is another one.
+
+        Beside a pit probe it shows the meat going on the grill and coming off it.
+        """
+        ambient = self.ambient_for(slot.probe)
+        return ambient if ambient and ambient != slot.grill_probe else None
+
     def _sync_follows(self, slot: Slot) -> None:
         if slot.cook is not None and slot.cook.active:
             slot.cook.grill_follows_meat = bool(slot.grill_probe) and slot.grill_probe == self.ambient_for(slot.probe)
+            slot.cook.has_ambient = self.meat_ambient(slot) is not None
 
     def set_probe(self, slot: Slot, entity_id: str | None) -> None:
         slot.probe = entity_id
@@ -710,6 +719,8 @@ class CookManager:
             doneness=self.doneness_label(slot) if recipe and recipe.doneness else None,
             expects_meat=slot.probe is not None,
             grill_follows_meat=bool(slot.grill_probe) and slot.grill_probe == self.ambient_for(slot.probe),
+            has_ambient=self.meat_ambient(slot) is not None,
+            turn_at=recipe.turn_at / 100 if recipe and recipe.turn_at else None,
             weight_kg=slot.weight_kg or None,
             pre_alert=self.pre_alert,
             grill_tolerance=self.grill_tolerance,
@@ -762,7 +773,11 @@ class CookManager:
                 continue
             any_active = True
             events = cook.update(
-                now, self.reading(slot.probe), self.reading(slot.grill_probe), self.controller_reading(slot.controller)
+                now,
+                self.reading(slot.probe),
+                self.reading(slot.grill_probe),
+                self.controller_reading(slot.controller),
+                self.reading(self.meat_ambient(slot)),
             )
             if events:
                 await self._async_handle_events(slot, events)
@@ -823,6 +838,7 @@ class CookManager:
             for key, entity_id in (
                 ("probe", slot.probe),
                 ("grill_probe", slot.grill_probe),
+                ("ambient", self.meat_ambient(slot)),
                 ("grill_controller", slot.controller),
             )
         }
