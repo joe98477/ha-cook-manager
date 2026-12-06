@@ -810,3 +810,60 @@ def test_waiting_for_the_pull_survives_a_round_trip_and_next_stage():
     assert again.awaiting_pull and again.grill_follows_meat
     again.next_stage(100)
     assert again.status == CookStatus.RESTING and not again.awaiting_pull
+
+
+CHICKEN = Path(__file__).parent / "data" / "cook_2026_12_06.json"
+
+
+def test_recorded_chicken_breast_with_a_pit_probe_and_the_meat_probes_ambient():
+    """Chicken breast started on the bench at 20:52, on at 21:04:30, turned at 21:21, off at 21:58 at 68."""
+    recorded = json.loads(CHICKEN.read_text(encoding="utf-8"))
+    rows = recorded["rows"]
+    setup = recorded["cook"]
+    recipe = load_builtin()["chicken_breast"]
+
+    def clock(hours, minutes):
+        return (hours * 60 + minutes - (20 * 60 + 45)) * 60  # seconds after 20:45, as in the recording
+
+    cook = Cook(
+        name="chicken",
+        stages=build_stages(recipe),
+        target=setup["target"],
+        grill_target=setup["grill_target"],
+        has_ambient=True,
+        turn_at=recipe.turn_at / 100,
+    )
+    t = setup["start"]
+    log = [(t, event) for event in cook.start(t)]
+    index = 0
+    waited = estimates = 0
+    while cook.active and t < clock(22, 5):
+        t += 15
+        while index + 1 < len(rows) and rows[index + 1][0] <= t:
+            index += 1
+        meat, pit, ambient = rows[index][1:]
+        log.extend((t, event) for event in cook.update(t, meat, pit, None, ambient))
+        if t < clock(21, 4):
+            waited += cook.waiting
+            estimates += cook.remaining_seconds(t) is not None
+        if t == clock(21, 15):
+            # The meat came off at 21:58; with the cold start counted the estimate was 586 minutes.
+            assert 35 * 60 <= cook.remaining_seconds(t) <= 55 * 60
+    kinds = [event.type for _, event in log]
+
+    # On the bench the pit probe was already at 60 to 90: it waits, and gives no estimate.
+    assert waited > 40 and estimates == 0
+    assert clock(21, 4) <= _at(log, cook_mod.EVENT_ON_HEAT) <= clock(21, 6)
+    # Turned by hand at 21:20 to 21:21, at 34 to 35 degrees.
+    turn = next(event for _, event in log if event.type == cook_mod.EVENT_TURN)
+    assert clock(21, 19) <= _at(log, cook_mod.EVENT_TURN) <= clock(21, 21) and 33 <= turn.data["temperature"] <= 35
+    assert kinds.count(cook_mod.EVENT_TURN) == 1
+    # The lid for the turn and again at 21:35: the sensor by the meat stayed near the pit.
+    opened = [t for t, event in log if event.type == cook_mod.EVENT_LID_OPEN and t > clock(21, 6)]
+    assert len(opened) == 3 and clock(21, 20) <= opened[0] <= clock(21, 22) and clock(21, 34) <= opened[1] <= clock(21, 36)
+    assert not cook.off_heat or t > clock(21, 57)
+    # Off at 68, five short of its temperature, while the pit climbed to 157: the rest starts.
+    off = next(event for _, event in log if event.type == cook_mod.EVENT_OFF_HEAT)
+    assert clock(21, 58) <= _at(log, cook_mod.EVENT_OFF_HEAT) <= clock(22, 1) and off.data["finished"] is True
+    assert not {cook_mod.EVENT_GRILL_LOW, cook_mod.EVENT_GRILL_FALLING, cook_mod.EVENT_STALLED} & set(kinds)
+    assert cook.status in (CookStatus.RESTING, CookStatus.DONE)
