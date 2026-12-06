@@ -9,6 +9,7 @@
   name: Beef steak
   category: beef
   grill_temp: 230
+  turn_at: 40
   carryover: 3
   rest_minutes: 5
   safe_min: 63
@@ -99,6 +100,7 @@
   icon: mdi:hamburger
   emoji: "🍔"
   grill_temp: 220
+  turn_at: 40
   rest_minutes: 3
   safe_min: 71
   target: 71
@@ -128,6 +130,7 @@
   name: Pork loin or chops
   category: pork
   grill_temp: 180
+  turn_at: 40
   carryover: 3
   rest_minutes: 5
   safe_min: 63
@@ -185,6 +188,7 @@
   name: Chicken breast
   category: poultry
   grill_temp: 200
+  turn_at: 40
   rest_minutes: 5
   safe_min: 74
   target: 74
@@ -193,6 +197,7 @@
   name: Chicken thighs or wings
   category: poultry
   grill_temp: 190
+  turn_at: 40
   rest_minutes: 5
   safe_min: 74
   target: 80

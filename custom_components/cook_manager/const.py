@@ -34,7 +34,7 @@ CONF_LINKS = "link_sensors"
 ALERT_GROUPS: dict[str, tuple[str, ...]] = {
     "approaching": ("approaching",),
     "target_reached": ("target_reached",),
-    "stage_started": ("stage_started",),
+    "stage_started": ("stage_started", "turn"),
     "done": ("done",),
     "grill_ready": ("grill_ready",),
     "grill_band": ("grill_low", "grill_high", "grill_falling"),

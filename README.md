@@ -122,6 +122,39 @@ back to its cooking stage; the history keeps one entry for it. With a wireless p
 happens by itself when a resting cook that is more than 5 °C short of its temperature is back
 in the heat.
 
+## A wireless meat probe with a separate pit probe
+
+Choose a wireless probe for the meat and another probe (a wired pit probe, an iKamand) as the
+grill probe, and Cook Manager still reads the wireless probe's own ambient sensor, as a third
+reading. Nothing needs setting: it is found from the meat probe. It is used for what a pit
+probe cannot see:
+
+- **On the grill.** A cook started with the meat on the bench waits for it to go on, and the
+  time estimate and progress run from then.
+- **Off the grill.** "Take it off" waits to see the meat leave before the rest starts, and meat
+  taken off part-way (to wrap) is waited for, as described above.
+- **Lid or meat.** A fall of the pit reading that comes back is the lid. While the sensor by the
+  meat still reads within 20 °C of the pit, or above it, the meat is in there however long the
+  lid stays open. When that sensor falls away from the pit, the meat is off.
+- **Wrapped.** Off and back on, or 15 °C under the pit for ten minutes, and the card says so.
+
+The grill alerts and the time estimate keep going by the pit probe, which reads the grill itself
+and is not affected by a wrap. The card shows the reading under the grill temperature as "at
+the meat", and it is in the cook record and on the history card's curve.
+
+## Turn reminder
+
+Recipes for meat cooked over direct heat (steak, burgers, pork loin or chops, chicken breast and
+thighs) send "turn it over" once. It goes by the meat's temperature: 40 % of the rise from when
+it went on the grill to the pull temperature, so 34 °C for a chicken breast that went on at 8 °C
+and comes off at 73 °C. The centre runs behind the outside, and heat already in the first side
+keeps reaching it after the turn; that is why it is before half-way.
+
+How fast the meat is rising moves it between 30 % and 50 %: the turn is due when the centre is
+four minutes of rise short of half-way. Hot and fast is nearer 30 %, gentle heat nearer 50 %.
+Set `turn_at` (a percentage, 10 to 90) on your own recipes; it applies to the stage that cooks
+to the pull temperature. The reminder is part of the "Stage changes, turn" alerts.
+
 ## Grill alerts and probes that read low
 
 The grill is low or high when it is more than the grill tolerance (15 °C unless changed in the
@@ -188,7 +221,11 @@ If the person has no phone that can be found, or the cook was started by an auto
 "everyone" list is used.
 
 On phones with the Home Assistant app each cook has one notification that updates in place and is
-removed when the cook is stopped. The title starts with an emoji for the kind of meat, and on
+removed when the cook is stopped. Between alerts it is kept up to date: the first line is where
+the cook stands now ("Meat 52° of 73°, about 12 min · grill 141°"), and under it the last alert
+with its time. It is refreshed without sound, every minute in the last half hour of the cook or
+the rest and every five minutes before that, and only when something has changed (phones take a
+limited number of pushes a day). Swipe it away on Android and it stays away until the next alert. The title starts with an emoji for the kind of meat, and on
 Android the notification icon matches it (steak, drumstick, fish, pig, sheep; a grill for a cook
 without a recipe). A recipe can set its own with `icon` and `emoji`. "Target reached", "done" and "probe lost" are sent as
 time-sensitive on iOS and on their own high-importance channel ("Cook alerts") on Android; whether
@@ -292,7 +329,7 @@ Every alert is also fired as a `cook_manager_event` event with `slot`, `name`, `
 `message`, for your own automations. Types: `started`, `stage_started`, `approaching`,
 `target_reached`, `done`, `stopped`, `grill_ready`, `grill_low`, `grill_high`, `grill_falling`,
 `grill_recovered`, `probe_lost`, `probe_restored`, `stalled`, `lid_opened`, `lid_closed`,
-`on_heat`, `off_heat`. The last four are events only; no notification is sent for them.
+`on_heat`, `off_heat`, and `turn`. `lid_opened`, `lid_closed`, `on_heat` and `off_heat` are events only; no notification is sent for them.
 
 ## Your own recipes
 
@@ -306,6 +343,7 @@ category: beef          # beef, pork, lamb, poultry, fish or other
 icon: mdi:food-steak    # optional: notification icon (default from the category)
 emoji: "🥩"              # optional: in the notification title (default from the category)
 safe_min: 63
+# turn_at: 40           # optional: remind to turn the meat at this percent of its rise
 doneness:
   - {id: sliced, name: Sliced, target: 93}
   - {id: pulled, name: Pulled, target: 96}
@@ -337,7 +375,8 @@ without stages cooks to the pull temperature and then rests for `rest_minutes`.
 Every finished cook is written to its own JSON file in `config/cook_manager/cooks/`, for example
 `20261121-1830_brisket.json`. The file holds the recipe, targets, weight, stages, every alert with
 its time, and the full curve: one row every 30 seconds of time, meat, grill, and the grill
-controller's target and output (fan percent for an iKamand), in degrees Celsius, including the
+controller's target and output (fan percent for an iKamand), and the wireless meat probe's own
+ambient reading when the grill probe is a separate one, in degrees Celsius, including the
 rest. The `columns` entry names the columns. A twelve hour cook is about 50 KB. Nothing else is needed: no InfluxDB, and the files are not affected by the
 Home Assistant recorder purge. They are plain files, so they can be backed up, graphed or shared.
 

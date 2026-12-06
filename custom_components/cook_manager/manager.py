@@ -81,6 +81,11 @@ from .engine import Cook, CookEvent, CookStatus, Recipe, RecipeError, build_stag
 from .engine.cook import EVENT_DONE, EVENT_STAGE, EVENT_STOPPED
 from .ikamand import Ikamand
 
+NOTIFICATION_CLEARED = "mobile_app_notification_cleared"
+NOTICE_SECONDS = 5 * 60
+NOTICE_SECONDS_NEAR = 60
+NOTICE_NEAR_SECONDS = 30 * 60
+
 _LOGGER = logging.getLogger(__name__)
 
 _TEMP_UNITS = (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT, UnitOfTemperature.KELVIN)
@@ -107,6 +112,9 @@ class Slot:
     alerts: list[str] | None = None  # alert switches for this cook; None = the setup default
     started_by: str | None = None  # Home Assistant user id of whoever started the cook
     cook: Cook | None = None
+    # The alert now showing on the phones, kept up to date while the cook runs:
+    # event, at, sent (the status line last sent) and sent_at.
+    notice: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -245,6 +253,7 @@ class CookManager:
         self._unsubs.append(
             async_track_time_interval(self.hass, self._async_tick, timedelta(seconds=TICK_SECONDS))
         )
+        self._unsubs.append(self.hass.bus.async_listen(NOTIFICATION_CLEARED, self._on_notification_cleared))
         if self.ikamands:
             # A cook that was running keeps its grill target on the controller.
             for slot in self.slots:
@@ -569,9 +578,18 @@ class CookManager:
         """True for a sensor that is some probe's ambient sensor."""
         return bool(entity_id) and any(self.ambient_for(probe) == entity_id for probe in self.probe_entities)
 
+    def meat_ambient(self, slot: Slot) -> str | None:
+        """The meat probe's own ambient sensor, when the slot's grill probe is another one.
+
+        Beside a pit probe it shows the meat going on the grill and coming off it.
+        """
+        ambient = self.ambient_for(slot.probe)
+        return ambient if ambient and ambient != slot.grill_probe else None
+
     def _sync_follows(self, slot: Slot) -> None:
         if slot.cook is not None and slot.cook.active:
             slot.cook.grill_follows_meat = bool(slot.grill_probe) and slot.grill_probe == self.ambient_for(slot.probe)
+            slot.cook.has_ambient = self.meat_ambient(slot) is not None
 
     def set_probe(self, slot: Slot, entity_id: str | None) -> None:
         slot.probe = entity_id
@@ -710,6 +728,8 @@ class CookManager:
             doneness=self.doneness_label(slot) if recipe and recipe.doneness else None,
             expects_meat=slot.probe is not None,
             grill_follows_meat=bool(slot.grill_probe) and slot.grill_probe == self.ambient_for(slot.probe),
+            has_ambient=self.meat_ambient(slot) is not None,
+            turn_at=recipe.turn_at / 100 if recipe and recipe.turn_at else None,
             weight_kg=slot.weight_kg or None,
             pre_alert=self.pre_alert,
             grill_tolerance=self.grill_tolerance,
@@ -717,6 +737,7 @@ class CookManager:
             display_delta=self._display_delta,
         )
         slot.cook = cook
+        slot.notice = None
         events = cook.start(time.time())
         await self._async_handle_events(slot, events)
         if slot.controller and stages[0].grill_temp is None and cook.grill_target is not None:
@@ -762,10 +783,15 @@ class CookManager:
                 continue
             any_active = True
             events = cook.update(
-                now, self.reading(slot.probe), self.reading(slot.grill_probe), self.controller_reading(slot.controller)
+                now,
+                self.reading(slot.probe),
+                self.reading(slot.grill_probe),
+                self.controller_reading(slot.controller),
+                self.reading(self.meat_ambient(slot)),
             )
             if events:
                 await self._async_handle_events(slot, events)
+            await self._async_refresh_notification(slot, now)
         if any_active:
             self._schedule_save()
         self._notify_entities()
@@ -823,6 +849,7 @@ class CookManager:
             for key, entity_id in (
                 ("probe", slot.probe),
                 ("grill_probe", slot.grill_probe),
+                ("ambient", self.meat_ambient(slot)),
                 ("grill_controller", slot.controller),
             )
         }
@@ -978,8 +1005,14 @@ class CookManager:
         icon, emoji = CATEGORY_STYLE.get(recipe.category, DEFAULT_STYLE)
         return recipe.icon or icon, recipe.emoji or emoji
 
-    async def _async_notify(self, slot: Slot, cook: Cook | None, event: CookEvent) -> None:
-        """One notification per cook that updates in place on phones; plain text elsewhere."""
+    async def _async_notify(
+        self, slot: Slot, cook: Cook | None, event: CookEvent, status: str | None = None
+    ) -> None:
+        """One notification per cook that updates in place on phones; plain text elsewhere.
+
+        With `status` it is the same alert again with where the cook now stands above it: sent
+        to phones only, and without sound.
+        """
         name = cook.name if cook else slot.name or f"Cook {slot.index}"
         message = event.message
         if message.startswith(f"{name}: "):
@@ -987,8 +1020,17 @@ class CookManager:
         message = message[:1].upper() + message[1:]
         urgent = event.type in URGENT_EVENTS
         icon, emoji = self._notify_style(cook)
+        now = time.time()
+        if status is None:
+            slot.notice = {"event": event, "at": now, "sent": None, "sent_at": now}
+        elif slot.notice is not None:
+            at = dt_util.as_local(dt_util.utc_from_timestamp(slot.notice["at"]))
+            message = f"{status}\n{message} ({at.strftime('%-I:%M %p').lower()})"
+            slot.notice.update(sent=status, sent_at=now)
         for service in self.recipients(slot):
             payload: dict[str, Any] = {"title": name, "message": message}
+            if status is not None and not service.startswith("mobile_app_"):
+                continue
             if service.startswith("mobile_app_"):
                 payload["title"] = f"{emoji} {name}"
                 data: dict[str, Any] = {
@@ -1000,15 +1042,45 @@ class CookManager:
                     "importance": "high" if urgent else "default",
                     "push": {"interruption-level": "time-sensitive" if urgent else "active"},
                 }
-                if urgent:
+                if status is not None:
+                    # An update of what is already showing: no sound, no screen waking.
+                    data.update({"alert_once": True, "push": {"interruption-level": "passive"}})
+                elif urgent:
                     data.update({"ttl": 0, "priority": "high"})
                 if self.notify_url:
                     data.update({"clickAction": self.notify_url, "url": self.notify_url})
                 payload["data"] = data
             await self._async_send(service, payload)
 
+    async def _async_refresh_notification(self, slot: Slot, now: float) -> None:
+        """Keep the cook's notification up to date: the latest alert with the readings as they are now.
+
+        Every minute in the last half hour of the cook or of the rest, every five minutes before
+        that, and only when what it says has changed. Phones get a limited number of pushes a day.
+        """
+        cook, notice = slot.cook, slot.notice
+        if cook is None or notice is None or not cook.active:
+            return
+        left = cook.remaining_seconds(now)
+        every = NOTICE_SECONDS_NEAR if left is not None and left <= NOTICE_NEAR_SECONDS else NOTICE_SECONDS
+        if now - notice["sent_at"] < every:
+            return
+        status = cook.status_line(now)
+        if status is None or status == notice["sent"]:
+            return
+        await self._async_notify(slot, cook, notice["event"], status)
+
+    @callback
+    def _on_notification_cleared(self, event: Event) -> None:
+        """Swiped away on a phone: leave it away until the next alert."""
+        tag = event.data.get("tag")
+        for slot in self.slots:
+            if tag == f"cook_manager_{slot.index}":
+                slot.notice = None
+
     async def _async_clear_notification(self, slot: Slot) -> None:
         """The cook is over: take its notification off the phones."""
+        slot.notice = None
         for service in self.recipients(slot):
             if service.startswith("mobile_app_"):
                 await self._async_send(

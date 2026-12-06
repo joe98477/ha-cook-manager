@@ -188,10 +188,10 @@ async def test_cook_end_to_end(hass: HomeAssistant, hass_ws_client) -> None:
     assert manager.history == [] and not record_file.exists()
     await client.send_json_auto_id({"type": "cook_manager/record", "file": record_file.name})
     assert (await client.receive_json())["error"]["code"] == "not_found"
-    assert record["format"] == 2
-    assert record["columns"] == ["time", "meat", "grill", "controller_target", "controller_output"]
+    assert record["format"] == 3
+    assert record["columns"] == ["time", "meat", "grill", "controller_target", "controller_output", "ambient"]
     assert record["controller"]["kind"] == "climate"
-    assert len(record["samples"][0]) == 5
+    assert len(record["samples"][0]) == 6
     assert record["sources"]["probe"]["entity_id"] == "sensor.probe_a"
     assert len(record["samples"]) >= 70
     assert "target_reached" in [event["type"] for event in record["events"]]
@@ -424,3 +424,13 @@ async def test_wireless_probe_brings_its_ambient(hass: HomeAssistant) -> None:
     assert slot.cook.grill_follows_meat
     manager.set_grill_probe(slot, "sensor.wired_probe_1")
     assert not slot.cook.grill_follows_meat
+    # Beside the wired grill probe the wireless probe's ambient is still read, as a third reading.
+    assert manager.meat_ambient(slot) == probes[3] and slot.cook.has_ambient
+    hass.states.async_set(probes[3], "131", TEMP)
+    await manager._async_tick()
+    await hass.async_block_till_done()
+    assert slot.cook.ambient == 131.0
+    assert hass.states.get("sensor.cook_1").attributes["meat_ambient"] == 131.0
+    # Back on its own ambient as the grill probe there is no third reading.
+    manager.set_grill_probe(slot, probes[3])
+    assert manager.meat_ambient(slot) is None and not slot.cook.has_ambient and slot.cook.grill_follows_meat

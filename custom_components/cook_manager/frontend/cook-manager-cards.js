@@ -64,7 +64,7 @@ const ALERT_SECTIONS = [
   ["Meat alerts", {
     approaching: "Approaching target",
     target_reached: "Target reached",
-    stage_started: "Stage changes",
+    stage_started: "Stage changes, turn",
     done: "Done",
     stalled: "Stall",
     probe: "Probe lost",
@@ -163,6 +163,7 @@ const STYLE = `
   .chart svg { width: 100%; height: 92px; display: block; }
   .chart .meat { fill: none; stroke: url(#heatline); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
   .chart .grill { fill: none; stroke: var(--secondary-text-color); stroke-width: 1.5; opacity: 0.6; stroke-linejoin: round; }
+  .chart .ambient { fill: none; stroke: var(--cm-heat-1); stroke-width: 1.2; opacity: 0.7; stroke-dasharray: 3 3; stroke-linejoin: round; }
   .chart .goal { stroke: var(--cm-ok); stroke-width: 1; stroke-dasharray: 4 4; opacity: 0.8; }
   .legend { display: flex; gap: 14px; font-size: 11px; color: var(--secondary-text-color); justify-content: center; }
   .legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
@@ -290,6 +291,12 @@ class CookManagerBase extends HTMLElement {
     return entityId ? this._hass.states[entityId] : undefined;
   }
 
+  /* Cook attributes and records hold degrees Celsius; the entities follow the unit system. */
+  _temp(celsius) {
+    if (celsius === null || celsius === undefined) return null;
+    return this._hass.config.unit_system.temperature === "°F" ? (celsius * 9) / 5 + 32 : celsius;
+  }
+
   _call(domain, service, entityId, data) {
     return this._hass.callService(domain, service, { entity_id: entityId, ...(data || {}) });
   }
@@ -396,7 +403,7 @@ class CookManagerCookCard extends CookManagerBase {
     const parts = Object.values(ids).map((id) => {
       const s = this._state(id);
       const a = s ? s.attributes : null;
-      return s ? [s.state, a.options, a.stage, a.grill_state, a.stalled, a.probe_lost, a.lid_open, a.awaiting_pull, a.waiting, a.off_heat, a.cook_name, a.target, a.notify, a.notify_summary, a.notify_choices, a.alerts] : null;
+      return s ? [s.state, a.options, a.stage, a.grill_state, a.stalled, a.probe_lost, a.lid_open, a.awaiting_pull, a.waiting, a.off_heat, a.meat_ambient, a.wrapped, a.turned, a.cook_name, a.target, a.notify, a.notify_summary, a.notify_choices, a.alerts] : null;
     });
     return JSON.stringify([parts, this._history ? this._history.stamp : 0, this._settings]);
   }
@@ -571,16 +578,16 @@ class CookManagerCookCard extends CookManagerBase {
     const remaining = num(this._state(e.time_remaining)?.state);
     const finish = this._state(e.finish_time)?.state;
     const progress = num(this._state(e.progress)?.state);
-    const pull = num(a.pull_temperature);
-    const target = num(a.target);
-    const grillTarget = num(a.grill_target);
+    const pull = this._temp(num(a.pull_temperature));
+    const target = this._temp(num(a.target));
+    const grillTarget = this._temp(num(a.grill_target));
     const name = a.cook_name || `Cook ${this._config.slot}`;
     const pill = { cooking: ["hot", "Cooking"], resting: ["rest", "Resting"], done: ["done", "Done"] }[state] || ["", state];
 
     let under = pull !== null ? `pull at ${deg(pull)}` : "";
     if (state === "cooking" && target !== null && pull !== null && Math.round(target) !== Math.round(pull)) under += ` · ${deg(target)} after rest`;
     if (state === "resting") under = "off the heat";
-    if (state === "done") under = a.max_temperature ? `peaked at ${deg(num(a.max_temperature))}` : "ready";
+    if (state === "done") under = a.max_temperature ? `peaked at ${deg(this._temp(num(a.max_temperature)))}` : "ready";
     const fraction = state === "cooking" ? (progress ?? 0) / 100 : 1;
     const centre = `<div class="cap">${state === "resting" ? "Resting" : "Meat"}</div><div class="big">${deg(meat)}</div><div class="under">${under}</div>`;
 
@@ -594,9 +601,11 @@ class CookManagerCookCard extends CookManagerBase {
 
     const grillWarn = ["low", "high"].includes(a.grill_state);
     const timeLabel = state === "resting" ? "Rest left" : "Time left";
+    // The meat probe's own ambient sensor, when a separate pit probe reads the grill.
+    const atMeat = a.meat_ambient !== null && a.meat_ambient !== undefined ? this._temp(num(a.meat_ambient)) : null;
     const stats = `<div class="stats">
         <div class="stat${grillWarn ? " warn" : ""}"><div class="l">Grill</div><div class="v">${deg(grill)}</div>
-          <div class="s">${grillTarget !== null ? `target ${deg(grillTarget)}` : "no target"}${a.lid_open ? " · lid open" : grillWarn ? ` · ${a.grill_state}` : ""}</div></div>
+          <div class="s">${grillTarget !== null ? `target ${deg(grillTarget)}` : "no target"}${a.lid_open ? " · lid open" : grillWarn ? ` · ${a.grill_state}` : ""}${atMeat !== null ? `<br>${deg(atMeat)} at the meat${a.wrapped ? ", wrapped" : ""}` : ""}</div></div>
         <div class="stat"><div class="l">${timeLabel}</div><div class="v">${state === "done" ? "0 min" : duration(remaining)}</div>
           <div class="s">${clock(finish) && remaining !== null ? `about ${clock(finish)}` : a.stalled ? "stalled" : state === "done" ? "finished" : a.waiting ? "not on the grill yet" : a.off_heat ? "off the grill" : "working it out"}</div></div>
         <div class="stat"><div class="l">Rate</div><div class="v">${a.rate_per_hour !== null && a.rate_per_hour !== undefined ? `${a.rate_per_hour > 0 ? "+" : ""}${Math.round(a.rate_per_hour)}°` : "--"}</div>
@@ -775,7 +784,7 @@ class CookManagerSummaryCard extends CookManagerBase {
         const remaining = num(this._state(ids.time_remaining)?.state);
         const finish = this._state(ids.finish_time)?.state;
         const progress = num(this._state(ids.progress)?.state);
-        const pull = num(a.pull_temperature);
+        const pull = this._temp(num(a.pull_temperature));
         let what = "Cooking";
         let tone = "";
         if (state === "done") [what, tone] = ["Ready", "good"];
@@ -826,11 +835,6 @@ class CookManagerHistoryCard extends CookManagerBase {
 
   getCardSize() {
     return 6;
-  }
-
-  _temp(celsius) {
-    if (celsius === null || celsius === undefined) return null;
-    return this._hass.config.unit_system.temperature === "°F" ? (celsius * 9) / 5 + 32 : celsius;
   }
 
   /* A cook finishing or being stopped adds to the list, so look again when a slot changes state. */
@@ -957,7 +961,8 @@ class CookManagerHistoryCard extends CookManagerBase {
     const t0 = rows[0][0];
     const t1 = Math.max(rows[rows.length - 1][0], t0 + 60);
     const pull = record.pull_temp ?? record.target ?? null;
-    const values = rows.flatMap((row) => [row[1], row[2]]).filter((v) => v !== null);
+    const hasAmbient = rows.some((row) => row[5] !== null && row[5] !== undefined);
+    const values = rows.flatMap((row) => [row[1], row[2], row[5]]).filter((v) => v !== null && v !== undefined);
     if (pull !== null) values.push(pull);
     const lo = Math.min(...values) - 3;
     const hi = Math.max(...values) + 3;
@@ -967,7 +972,7 @@ class CookManagerHistoryCard extends CookManagerBase {
       let path = "";
       let pen = false;
       for (const row of rows) {
-        if (row[column] === null) {
+        if (row[column] === null || row[column] === undefined) {
           pen = false;
           continue;
         }
@@ -979,7 +984,7 @@ class CookManagerHistoryCard extends CookManagerBase {
     const events = record.events || [];
     const rest = events.find((event) => event.type === "stage_started" && /rest/i.test(event.message) && event.t > t0);
     const marks = events
-      .filter((event) => ["on_heat", "stage_started", "target_reached", "off_heat"].includes(event.type) && event.t > t0 + 30 && event.t < t1)
+      .filter((event) => ["on_heat", "stage_started", "turn", "target_reached", "off_heat"].includes(event.type) && event.t > t0 + 30 && event.t < t1)
       .map((event) => `<line class="mark" x1="${x(event.t).toFixed(1)}" x2="${x(event.t).toFixed(1)}" y1="0" y2="${H}"/>`);
     this._plotData = { rows, t0, t1 };
     return `<div class="chart tall">
@@ -991,6 +996,7 @@ class CookManagerHistoryCard extends CookManagerBase {
           ${marks.join("")}
           ${pull !== null ? `<line class="goal" x1="0" x2="${W}" y1="${y(pull).toFixed(1)}" y2="${y(pull).toFixed(1)}"/>` : ""}
           <path class="grill" d="${line(2)}"/>
+          ${hasAmbient ? `<path class="ambient" d="${line(5)}"/>` : ""}
           <path class="meat" d="${line(1)}"/>
         </svg>
         <span class="ylab top">${deg(this._temp(hi))}</span><span class="ylab bottom">${deg(this._temp(lo))}</span>
@@ -999,6 +1005,7 @@ class CookManagerHistoryCard extends CookManagerBase {
       <div class="xlab"><span>${clock(t0 * 1000)}</span><span class="readout">Touch the curve for the readings</span><span>${clock(t1 * 1000)}</span></div>
       <div class="legend"><span><i style="background:var(--cm-heat-2)"></i>Meat</span>
         <span><i style="background:var(--secondary-text-color)"></i>Grill</span>
+        ${hasAmbient ? `<span><i style="background:var(--cm-heat-1)"></i>At the meat</span>` : ""}
         ${pull !== null ? `<span><i style="background:var(--cm-ok)"></i>Pull at ${deg(this._temp(pull))}</span>` : ""}
         ${rest ? `<span><i style="background:var(--cm-cool)"></i>Rest</span>` : ""}</div></div>`;
   }
@@ -1016,7 +1023,8 @@ class CookManagerHistoryCard extends CookManagerBase {
     cursor.hidden = false;
     cursor.style.left = `${((row[0] - data.t0) / (data.t1 - data.t0)) * 100}%`;
     const readout = this.shadowRoot.querySelector(".readout");
-    readout.textContent = `${clock(row[0] * 1000)} · meat ${deg(this._temp(row[1]))} · grill ${deg(this._temp(row[2]))}`;
+    const near = row[5] !== null && row[5] !== undefined ? ` · at the meat ${deg(this._temp(row[5]))}` : "";
+    readout.textContent = `${clock(row[0] * 1000)} · meat ${deg(this._temp(row[1]))} · grill ${deg(this._temp(row[2]))}${near}`;
     readout.classList.add("on");
   }
 

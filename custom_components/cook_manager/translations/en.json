@@ -292,7 +292,7 @@
       "options": {
         "approaching": "Approaching the target",
         "target_reached": "Target reached, take it off",
-        "stage_started": "Recipe stage changes",
+        "stage_started": "Recipe stage changes, time to turn",
         "done": "Rest finished, done",
         "grill_ready": "Grill up to temperature",
         "grill_band": "Grill too low or too high",
