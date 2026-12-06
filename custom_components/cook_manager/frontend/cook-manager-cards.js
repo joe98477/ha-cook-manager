@@ -291,6 +291,12 @@ class CookManagerBase extends HTMLElement {
     return entityId ? this._hass.states[entityId] : undefined;
   }
 
+  /* Cook attributes and records hold degrees Celsius; the entities follow the unit system. */
+  _temp(celsius) {
+    if (celsius === null || celsius === undefined) return null;
+    return this._hass.config.unit_system.temperature === "°F" ? (celsius * 9) / 5 + 32 : celsius;
+  }
+
   _call(domain, service, entityId, data) {
     return this._hass.callService(domain, service, { entity_id: entityId, ...(data || {}) });
   }
@@ -572,16 +578,16 @@ class CookManagerCookCard extends CookManagerBase {
     const remaining = num(this._state(e.time_remaining)?.state);
     const finish = this._state(e.finish_time)?.state;
     const progress = num(this._state(e.progress)?.state);
-    const pull = num(a.pull_temperature);
-    const target = num(a.target);
-    const grillTarget = num(a.grill_target);
+    const pull = this._temp(num(a.pull_temperature));
+    const target = this._temp(num(a.target));
+    const grillTarget = this._temp(num(a.grill_target));
     const name = a.cook_name || `Cook ${this._config.slot}`;
     const pill = { cooking: ["hot", "Cooking"], resting: ["rest", "Resting"], done: ["done", "Done"] }[state] || ["", state];
 
     let under = pull !== null ? `pull at ${deg(pull)}` : "";
     if (state === "cooking" && target !== null && pull !== null && Math.round(target) !== Math.round(pull)) under += ` · ${deg(target)} after rest`;
     if (state === "resting") under = "off the heat";
-    if (state === "done") under = a.max_temperature ? `peaked at ${deg(num(a.max_temperature))}` : "ready";
+    if (state === "done") under = a.max_temperature ? `peaked at ${deg(this._temp(num(a.max_temperature)))}` : "ready";
     const fraction = state === "cooking" ? (progress ?? 0) / 100 : 1;
     const centre = `<div class="cap">${state === "resting" ? "Resting" : "Meat"}</div><div class="big">${deg(meat)}</div><div class="under">${under}</div>`;
 
@@ -596,7 +602,7 @@ class CookManagerCookCard extends CookManagerBase {
     const grillWarn = ["low", "high"].includes(a.grill_state);
     const timeLabel = state === "resting" ? "Rest left" : "Time left";
     // The meat probe's own ambient sensor, when a separate pit probe reads the grill.
-    const atMeat = a.meat_ambient !== null && a.meat_ambient !== undefined ? num(a.meat_ambient) : null;
+    const atMeat = a.meat_ambient !== null && a.meat_ambient !== undefined ? this._temp(num(a.meat_ambient)) : null;
     const stats = `<div class="stats">
         <div class="stat${grillWarn ? " warn" : ""}"><div class="l">Grill</div><div class="v">${deg(grill)}</div>
           <div class="s">${grillTarget !== null ? `target ${deg(grillTarget)}` : "no target"}${a.lid_open ? " · lid open" : grillWarn ? ` · ${a.grill_state}` : ""}${atMeat !== null ? `<br>${deg(atMeat)} at the meat${a.wrapped ? ", wrapped" : ""}` : ""}</div></div>
@@ -778,7 +784,7 @@ class CookManagerSummaryCard extends CookManagerBase {
         const remaining = num(this._state(ids.time_remaining)?.state);
         const finish = this._state(ids.finish_time)?.state;
         const progress = num(this._state(ids.progress)?.state);
-        const pull = num(a.pull_temperature);
+        const pull = this._temp(num(a.pull_temperature));
         let what = "Cooking";
         let tone = "";
         if (state === "done") [what, tone] = ["Ready", "good"];
@@ -829,11 +835,6 @@ class CookManagerHistoryCard extends CookManagerBase {
 
   getCardSize() {
     return 6;
-  }
-
-  _temp(celsius) {
-    if (celsius === null || celsius === undefined) return null;
-    return this._hass.config.unit_system.temperature === "°F" ? (celsius * 9) / 5 + 32 : celsius;
   }
 
   /* A cook finishing or being stopped adds to the list, so look again when a slot changes state. */
