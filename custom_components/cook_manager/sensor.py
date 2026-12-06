@@ -134,6 +134,8 @@ class StatusSensor(SlotEntity, SensorEntity):
                 "lid_open": cook.lid_open,
                 "awaiting_pull": cook.awaiting_pull,
                 "waiting": cook.waiting,
+                "off_heat": cook.off_heat,
+                "ambient_covered": cook.ambient_covered,
                 "on_heat": _iso(cook.on_heat_at),
                 "max_temperature": cook.max_meat,
             }

@@ -46,6 +46,31 @@ ON_HEAT_RISE = 20.0
 ON_HEAT_MIN = 60.0
 OFF_HEAT_SECONDS = 150  # no recovery for this long: the meat is off the heat
 OFF_HEAT_SECONDS_AT_TARGET = 60  # the same once the meat has reached its target
+# Off the heat this close to the pull temperature is the end of the cook. Further away the
+# meat is taken to be coming back (wrapped, turned, sauced) and the cook waits for it.
+OFF_HEAT_NEAR = 5.0
+OFF_HEAT_GIVE_UP_SECONDS = 30 * 60  # not back by now: it is resting after all
+# Back on the grill: the reading climbs this far above its lowest and above the meat.
+BACK_ON_RISE = 5.0
+BACK_ON_ABOVE_MEAT = 5.0
+BACK_ON_COUNT = 2
+# The same during a rest, which takes more to undo.
+RESUME_RISE = 15.0
+RESUME_ABOVE_MEAT = 10.0
+# A probe's own ambient sensor sits by the meat and reads under the pit: more room below.
+FOLLOW_LOW_EXTRA = 10.0
+# A grill that has not reached its band after this long, and is not climbing, is low.
+GRILL_REACH_SECONDS = 30 * 60
+GRILL_CLIMB_SECONDS = 10 * 60
+GRILL_CLIMB_MIN = 3.0
+# A grill that sinks this far within the window is running out of fuel, whatever it reads.
+FALL_WINDOW_SECONDS = 90 * 60
+FALL_MIN_SECONDS = 15 * 60
+FALL_RECENT_SECONDS = 5 * 60
+FALL_DROP = 10.0
+FALL_BELOW_TARGET = 5.0
+FALL_RECOVER = 3.0
+FALL_LEVEL_SECONDS = 20 * 60  # no further fall for this long: it has settled
 
 EVENT_STARTED = "started"
 EVENT_STAGE = "stage_started"
@@ -56,6 +81,7 @@ EVENT_STOPPED = "stopped"
 EVENT_GRILL_READY = "grill_ready"
 EVENT_GRILL_LOW = "grill_low"
 EVENT_GRILL_HIGH = "grill_high"
+EVENT_GRILL_FALLING = "grill_falling"
 EVENT_GRILL_OK = "grill_recovered"
 EVENT_PROBE_LOST = "probe_lost"
 EVENT_PROBE_BACK = "probe_restored"
@@ -152,6 +178,15 @@ class Cook:
         self._grill_min: float | None = None
         self.lid_open = False
         self.awaiting_pull = False  # at temperature, waiting to see the meat come off
+        # Off the grill part-way through (being wrapped): since when, and the lowest reading since.
+        self.off_heat_since: float | None = None
+        self._off_min: float | None = None
+        self._back_count = 0
+        # The probe's ambient sensor is under the wrap from here on: it no longer reads the pit.
+        self.covered_since: float | None = None
+        self._rest_min: float | None = None
+        self._trend_since = 0.0
+        self._falling_from: float | None = None
         self._lid_ref: float | None = None
         self._lid_since: float | None = None
         self._lid_min: float | None = None
@@ -198,11 +233,32 @@ class Cook:
         )
 
     @property
-    def grill_state(self) -> str | None:
-        """ok / low / high once the grill has first reached its band."""
-        if self.grill_target is None or self.grill is None or not self._grill_ready:
+    def off_heat(self) -> bool:
+        """Taken off the grill part-way through; the cook waits for the meat to go back on."""
+        return self.status == CookStatus.COOKING and self.off_heat_since is not None
+
+    @property
+    def ambient_covered(self) -> bool:
+        """The grill reading comes from a probe that is wrapped up with the meat, so it reads low."""
+        return self.grill_follows_meat and self.covered_since is not None
+
+    def _grill_low_limit(self) -> float | None:
+        if self.grill_target is None:
             return None
-        if self.grill < self.grill_target - self.grill_tolerance:
+        extra = FOLLOW_LOW_EXTRA if self.grill_follows_meat else 0.0
+        return self.grill_target - self.grill_tolerance - extra
+
+    @property
+    def grill_state(self) -> str | None:
+        """ok / low / high once the grill has first reached its band; low while it is sinking."""
+        low = self._grill_low_limit()
+        if low is None or self.grill is None or self.off_heat:
+            return None
+        if self._falling_from is not None:
+            return "low"
+        if not self._grill_ready:
+            return None
+        if self.grill < low and not self.ambient_covered:
             return "low"
         if self.grill > self.grill_target + self.grill_tolerance:
             return "high"
@@ -262,6 +318,13 @@ class Cook:
         self.eta_at = None
         self.on_heat_at = None
         self._grill_min = None
+        self.off_heat_since = None
+        self._off_min = None
+        self._back_count = 0
+        self.covered_since = None
+        self._rest_min = None
+        self._trend_since = now
+        self._falling_from = None
         events = [
             CookEvent(
                 EVENT_STARTED,
@@ -285,7 +348,28 @@ class Cook:
     def next_stage(self, now: float) -> list[CookEvent]:
         if not self.active:
             return []
-        return self._advance(now)
+        # Already off the grill: the next stage (the rest) began when it came off.
+        since = self.off_heat_since if self.off_heat else None
+        return self._advance(now, since=since)
+
+    def previous_stage(self, now: float) -> list[CookEvent]:
+        """Go back a stage: out of a rest that began too soon, or a finished cook back to cooking."""
+        if self.status == CookStatus.DONE:
+            index = len(self.stages) - 1
+            if self.stages[index].rest and index > 0:
+                index -= 1
+        elif self.active and self.stage_index > 0:
+            index = self.stage_index - 1
+        else:
+            return []
+        return self._resume(index, now)
+
+    def _resume(self, index: int, now: float) -> list[CookEvent]:
+        self.finished_at = None
+        self.off_heat_since = None
+        self._trend_since = now
+        self._falling_from = None
+        return self._enter_stage(index, now, resumed=True)
 
     def set_target(self, target: float) -> None:
         self.target = target
@@ -328,31 +412,68 @@ class Cook:
         stage = self.stages[self.stage_index]
         if self.status == CookStatus.COOKING:
             events.extend(self._track_on_heat(now, grill))
-            lid_events, off_heat = self._track_lid(now, grill, stage)
-            events.extend(lid_events)
-            if off_heat:
-                # The rest runs from when the grill temperature began to fall.
-                since = self._lid_since if self._lid_since is not None else now
-                events.append(
-                    CookEvent(
-                        EVENT_OFF_HEAT,
-                        f"{self.name}: off the heat at {self._t(self.meat) if self.meat is not None else '--'}°",
-                        notify=False,
-                        data={"temperature": self.meat},
+            if self.off_heat_since is not None:
+                back, given_up = self._track_off_heat(now, grill, stage)
+                events.extend(back)
+                if given_up:
+                    since = self.off_heat_since
+                    events.extend(self._advance(now, since=max(since, self.stage_started_at or since)))
+                    return events
+            else:
+                lid_events, off_heat = self._track_lid(now, grill)
+                events.extend(lid_events)
+                if off_heat:
+                    # Timed from when the grill temperature began to fall.
+                    since = self._lid_since if self._lid_since is not None else now
+                    short = None if self.meat is None else self.pull_temp - self.meat
+                    finished = self._pull_stage(stage) and (
+                        self.awaiting_pull or (short is not None and short <= OFF_HEAT_NEAR)
                     )
-                )
-                events.extend(self._advance(now, since=max(since, self.stage_started_at or since)))
+                    at = f"{self._t(self.meat)}°" if self.meat is not None else "--°"
+                    message = f"{self.name}: off the heat at {at}"
+                    if not finished:
+                        message += ", waiting for it to go back on"
+                    events.append(
+                        CookEvent(
+                            EVENT_OFF_HEAT,
+                            message,
+                            notify=False,
+                            data={"temperature": self.meat, "finished": finished},
+                        )
+                    )
+                    if finished:
+                        events.extend(self._advance(now, since=max(since, self.stage_started_at or since)))
+                        return events
+                    self._clear_lid()
+                    self.off_heat_since = since
+                    self._off_min = grill
+                    self._back_count = 0
+                    self._grill_out_since = None
+        elif self.status == CookStatus.RESTING:
+            resumed = self._track_rest_return(now, grill)
+            if resumed:
+                events.extend(resumed)
                 return events
+
+        if self.awaiting_pull and self.probe_lost and grill is None:
+            # At temperature and the probe has gone quiet: it came off with the probe pulled out.
+            since = self.meat_seen_at if self.meat_seen_at is not None else now
+            events.extend(self._advance(now, since=max(since, self.stage_started_at or since)))
+            return events
 
         if self._stage_complete(stage, now, meat, grill, events):
             events.extend(self._advance(now))
             return events
 
         if self.status == CookStatus.COOKING:
-            if self.lid_open and now - (self._lid_since or now) < LID_QUIET_SECONDS:
+            if self.off_heat_since is not None or self.waiting:
+                self._grill_out_since = None  # no grill to watch while the meat is not on it
+            elif self.lid_open and now - (self._lid_since or now) < LID_QUIET_SECONDS:
                 self._grill_out_since = None  # an open lid is not a grill alert, for a while
             else:
                 events.extend(self._check_grill(now, grill))
+                if sampled and not self.lid_open:
+                    events.extend(self._check_falling(now))
             if sampled:
                 events.extend(self._update_estimate(now))
         return events
@@ -386,6 +507,8 @@ class Cook:
         if grill < ON_HEAT_MIN and grill - self._grill_min < ON_HEAT_RISE:
             return []
         self.on_heat_at = now
+        self._grill_band_since = now
+        self._trend_since = now
         if self.meat is not None:
             self.start_meat = self.meat  # progress runs from here, not from the bench
         return [
@@ -408,11 +531,67 @@ class Cook:
         self._lid_min = None
         self._grill_recent = []
 
-    def _track_lid(self, now: float, grill: float | None, stage: Stage) -> tuple[list[CookEvent], bool]:
+    def _track_off_heat(self, now: float, grill: float | None, stage: Stage) -> tuple[list[CookEvent], bool]:
+        """The meat is off the grill part-way through. Returns (events, it is not coming back)."""
+        since = self.off_heat_since if self.off_heat_since is not None else now
+        if grill is not None:
+            self._off_min = grill if self._off_min is None else min(self._off_min, grill)
+            back = grill >= self._off_min + BACK_ON_RISE and (
+                self.meat is None or grill >= self.meat + BACK_ON_ABOVE_MEAT
+            )
+            self._back_count = self._back_count + 1 if back else 0
+            if self._back_count >= BACK_ON_COUNT:
+                self.off_heat_since = None
+                self._off_min = None
+                self._back_count = 0
+                # Off and back on again is nearly always a wrap, and the probe is now inside it.
+                self.covered_since = now
+                self._trend_since = now
+                self._falling_from = None
+                self._grill_out_since = None
+                self._grill_alerting = None
+                return [
+                    CookEvent(
+                        EVENT_ON_HEAT,
+                        f"{self.name}: back on the grill, {self._t(grill)}° around it",
+                        notify=False,
+                        data={"temperature": self.meat, "grill": grill, "returned": True},
+                    )
+                ], False
+        return [], self._pull_stage(stage) and now - since >= OFF_HEAT_GIVE_UP_SECONDS
+
+    def _track_rest_return(self, now: float, grill: float | None) -> list[CookEvent]:
+        """A rest that began too soon: the meat is short of its temperature and back in the heat."""
+        if not self.grill_follows_meat or grill is None or self.meat is None or self.stage_index == 0:
+            return []
+        if not self._pull_stage(self.stages[self.stage_index - 1]):
+            return []
+        self._rest_min = grill if self._rest_min is None else min(self._rest_min, grill)
+        back = (
+            self.meat < self.pull_temp - OFF_HEAT_NEAR
+            and grill >= self._rest_min + RESUME_RISE
+            and grill >= self.meat + RESUME_ABOVE_MEAT
+        )
+        self._back_count = self._back_count + 1 if back else 0
+        if self._back_count < BACK_ON_COUNT:
+            return []
+        events = [
+            CookEvent(
+                EVENT_ON_HEAT,
+                f"{self.name}: back on the grill at {self._t(self.meat)}°, cooking again",
+                notify=False,
+                data={"temperature": self.meat, "grill": grill, "returned": True},
+            )
+        ]
+        events.extend(self._resume(self.stage_index - 1, now))
+        self.covered_since = now
+        return events
+
+    def _track_lid(self, now: float, grill: float | None) -> tuple[list[CookEvent], bool]:
         """Watch the grill temperature for a sharp fall. Returns (events, meat is off the heat).
 
         A fall that comes back is the lid. One that stays down, on a probe that travels with
-        the meat and in the stage that cooks to the pull temperature, is the meat coming off.
+        the meat, is the meat coming off.
         """
         if grill is None:
             return [], False
@@ -449,13 +628,15 @@ class Cook:
         )
         if grill >= ref - need / 2:
             self._clear_lid()
+            self._trend_since = now
             return [closed], False
-        if self.grill_follows_meat and self._pull_stage(stage):
+        if self.grill_follows_meat:
             wait = OFF_HEAT_SECONDS_AT_TARGET if self.awaiting_pull else OFF_HEAT_SECONDS
             if now - since >= wait and ref - grill >= 1.5 * need and grill <= self._lid_min + 3:
                 return [], True
         if now - since >= LID_TIMEOUT_SECONDS:
             self._clear_lid()
+            self._trend_since = now
             return [closed], False
         return [], False
 
@@ -509,12 +690,27 @@ class Cook:
             )
         return not self.awaiting_pull
 
-    def _enter_stage(self, index: int, now: float, since: float | None = None) -> list[CookEvent]:
+    def _enter_stage(
+        self,
+        index: int,
+        now: float,
+        since: float | None = None,
+        *,
+        leaving: Stage | None = None,
+        resumed: bool = False,
+    ) -> list[CookEvent]:
         stage = self.stages[index]
         self.stage_index = index
         self.stage_started_at = since if since is not None else now
         self.awaiting_pull = False
         self._clear_lid()
+        self._rest_min = None
+        self._back_count = 0
+        if stage.rest:
+            self.off_heat_since = None
+            self._falling_from = None
+        elif stage.wrapped and self.grill_follows_meat and self.covered_since is None:
+            self.covered_since = now
         self._approaching_sent = False
         self._reach_count = 0
         self.status = CookStatus.RESTING if stage.rest else CookStatus.COOKING
@@ -526,34 +722,38 @@ class Cook:
         if stage.rest:
             self.eta_seconds = None
             self.stalled = False
-        message = stage.notify or f"{self.name}: {stage.name}"
-        if stage.notify:
-            message = f"{self.name}: {stage.notify}"
+        # What to do next is said as the stage before it ends.
+        said = leaving.notify if leaving is not None and leaving.notify else stage.name
         return [
             CookEvent(
                 EVENT_STAGE,
-                message,
-                notify=bool(stage.notify) or index > 0,
+                f"{self.name}: {said}",
+                notify=index > 0 or resumed,
                 data={
                     "stage": stage.id,
                     "stage_name": stage.name,
                     "stage_index": index,
                     "grill_temp": stage.grill_temp,
                     "rest": stage.rest,
+                    "resumed": resumed,
                 },
             )
         ]
 
     def _advance(self, now: float, since: float | None = None) -> list[CookEvent]:
         if self.stage_index + 1 < len(self.stages):
-            return self._enter_stage(self.stage_index + 1, now, since)
+            return self._enter_stage(self.stage_index + 1, now, since, leaving=self.stages[self.stage_index])
         self.status = CookStatus.DONE
         self.awaiting_pull = False
+        self.off_heat_since = None
+        self._falling_from = None
         self._clear_lid()
         self.finished_at = now
         self.eta_seconds = None
         self.stalled = False
-        return [CookEvent(EVENT_DONE, f"{self.name}: done", data={"max_meat": self.max_meat})]
+        # The last stage's own text, if it has one, says what to do now.
+        said = self.stages[self.stage_index].notify or "done"
+        return [CookEvent(EVENT_DONE, f"{self.name}: {said}", data={"max_meat": self.max_meat})]
 
     def _reset_grill_band(self, now: float) -> None:
         self._grill_ready = False
@@ -565,22 +765,31 @@ class Cook:
     def _check_grill(self, now: float, grill: float | None) -> list[CookEvent]:
         if self.grill_target is None or grill is None:
             return []
-        low = self.grill_target - self.grill_tolerance
+        low = self._grill_low_limit()
         high = self.grill_target + self.grill_tolerance
+        covered = self.ambient_covered  # under the wrap it reads low: only a fall counts
         if not self._grill_ready:
-            if grill < low:
-                return []
-            self._grill_ready = True
             waited = now - (self._grill_band_since if self._grill_band_since is not None else now)
-            return [
-                CookEvent(
-                    EVENT_GRILL_READY,
-                    f"{self.name}: grill at {self._t(grill)}°",
-                    notify=waited >= GRILL_READY_QUIET_SECONDS,
-                    data={"temperature": grill, "grill_target": self.grill_target},
-                )
-            ]
-        state = "low" if grill < low else "high" if grill > high else None
+            if grill < low:
+                if covered or waited < GRILL_REACH_SECONDS:
+                    return []
+                before = self._grill_before(now, GRILL_CLIMB_SECONDS)
+                if before is not None and grill - before >= GRILL_CLIMB_MIN:
+                    return []  # still on its way up
+                # It has had long enough: watch it as low from here.
+                self._grill_ready = True
+                self._grill_out_since = now - GRILL_ALERT_DELAY
+            else:
+                self._grill_ready = True
+                return [
+                    CookEvent(
+                        EVENT_GRILL_READY,
+                        f"{self.name}: grill at {self._t(grill)}°",
+                        notify=waited >= GRILL_READY_QUIET_SECONDS,
+                        data={"temperature": grill, "grill_target": self.grill_target},
+                    )
+                ]
+        state = "low" if grill < low and not covered else "high" if grill > high else None
         if state is None:
             self._grill_out_since = None
             if self._grill_alerting is None:
@@ -610,11 +819,70 @@ class Cook:
             )
         ]
 
+    def _grill_before(self, now: float, seconds: float) -> float | None:
+        """The grill reading about this long ago, from the samples."""
+        for sample in reversed(self.samples):
+            if sample[0] <= now - seconds:
+                return sample[2]
+        return None
+
+    def _check_falling(self, now: float) -> list[CookEvent]:
+        """A slow, steady fall of the grill temperature: the fuel is running out.
+
+        Judged on the fall alone, not on the level, so it holds for a probe that reads under
+        the pit (beside the meat, or wrapped up with it) as well as for a fixed pit probe.
+        """
+        if self.grill_target is None:
+            return []
+        recent = [s[2] for s in self.samples if s[2] is not None and now - s[0] <= FALL_RECENT_SECONDS]
+        if not recent:
+            return []
+        current = max(recent)  # the best of the last few minutes: a brief dip is not a fall
+        if self._falling_from is not None and current >= self._falling_from + FALL_RECOVER:
+            self._falling_from = None
+            self._trend_since = now
+            return [
+                CookEvent(
+                    EVENT_GRILL_OK,
+                    f"{self.name}: grill climbing again, {self._t(current)}°",
+                    data={"temperature": current, "grill_target": self.grill_target},
+                )
+            ]
+        since = max(now - FALL_WINDOW_SECONDS, self._trend_since)
+        window = [s for s in self.samples if s[2] is not None and s[0] >= since]
+        if not window or now - window[0][0] < FALL_MIN_SECONDS:
+            return []
+        if self._falling_from is not None and now - self._trend_since >= FALL_LEVEL_SECONDS:
+            lately = [s[2] for s in window if now - s[0] <= FALL_LEVEL_SECONDS]
+            if max(lately) - current < FALL_RECOVER:
+                self._falling_from = None  # it has settled at the lower temperature
+        peak_at, _, peak = max(window, key=lambda s: s[2])
+        # Inside its band a fall is the grill settling. Under a wrap the level says nothing.
+        limit = self.grill_target - (FALL_BELOW_TARGET if self.ambient_covered else self.grill_tolerance)
+        if current > limit or peak - current < FALL_DROP:
+            return []
+        self._falling_from = current
+        self._trend_since = now
+        minutes = max(round((now - peak_at) / 60), 1)
+        return [
+            CookEvent(
+                EVENT_GRILL_FALLING,
+                f"{self.name}: grill falling, {self._t(peak)}° to {self._t(current)}° in {minutes} min. Check the fuel",
+                data={"temperature": current, "before": peak, "grill_target": self.grill_target},
+            )
+        ]
+
     def _update_estimate(self, now: float) -> list[CookEvent]:
         if not self.expects_meat:
             return []
         if self.waiting:
             estimate = Estimate(None, None, method="waiting")
+        elif self.off_heat_since is not None:
+            estimate = Estimate(None, None, method="off_heat")
+        elif self.ambient_covered:
+            # The reading under the wrap is not the heat the meat is in: go by the meat alone.
+            samples = [(s[0], s[1], None) for s in self.samples if s[0] >= self.covered_since]
+            estimate = estimate_remaining(samples, self.pull_temp, now)
         else:
             since = self.on_heat_at if self.on_heat_at is not None else 0.0
             samples = [s for s in self.samples if s[0] >= since] if since else self.samples
@@ -730,10 +998,15 @@ class Cook:
             "samples": [list(sample) for sample in self.samples],
             "controller_samples": [list(sample) for sample in self.controller_samples],
             "grill_ready": self._grill_ready,
+            "grill_band_since": self._grill_band_since,
             "awaiting_pull": self.awaiting_pull,
             "on_heat_at": self.on_heat_at,
             "grill_min": self._grill_min,
             "lid": [self._lid_ref, self._lid_since, self._lid_min] if self.lid_open else None,
+            "off_heat": [self.off_heat_since, self._off_min] if self.off_heat_since is not None else None,
+            "covered_since": self.covered_since,
+            "trend_since": self._trend_since,
+            "falling_from": self._falling_from,
         }
 
     @classmethod
@@ -775,6 +1048,8 @@ class Cook:
         cook.controller_samples = stored if len(stored) == len(cook.samples) else [(None, None)] * len(cook.samples)
         cook.log = list(data.get("log", []))
         cook._grill_ready = bool(data.get("grill_ready", False))
+        # Saved by a version that did not keep this: the stage start is close enough.
+        cook._grill_band_since = data.get("grill_band_since", cook.stage_started_at)
         cook.awaiting_pull = bool(data.get("awaiting_pull", False))
         # A cook saved by a version that did not watch for this is taken as already on.
         cook.on_heat_at = data["on_heat_at"] if "on_heat_at" in data else cook.started_at
@@ -783,4 +1058,10 @@ class Cook:
         if lid and len(lid) == 3:
             cook.lid_open = True
             cook._lid_ref, cook._lid_since, cook._lid_min = lid
+        off = data.get("off_heat")
+        if off and len(off) == 2:
+            cook.off_heat_since, cook._off_min = off
+        cook.covered_since = data.get("covered_since")
+        cook._trend_since = data.get("trend_since") or 0.0
+        cook._falling_from = data.get("falling_from")
         return cook

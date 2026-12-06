@@ -77,6 +77,7 @@
       notify: Wrap the brisket
     - id: wrapped
       name: Wrapped
+      wrapped: true
       grill_temp: 135
       until: {meat_temp: pull}
     - id: rest
@@ -115,6 +116,7 @@
       notify: Wrap the pork
     - id: wrapped
       name: Wrapped
+      wrapped: true
       grill_temp: 135
       until: {meat_temp: pull}
     - id: rest

@@ -21,6 +21,7 @@ from .const import (
     PLATFORMS,
     SERVICE_CONFIGURE,
     SERVICE_NEXT_STAGE,
+    SERVICE_PREVIOUS_STAGE,
     SERVICE_RELOAD_RECIPES,
     SERVICE_START,
     SERVICE_STOP,
@@ -123,12 +124,17 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         manager = _manager(hass)
         await manager.async_next_stage(manager.slot(call.data[ATTR_SLOT]))
 
+    async def previous_stage(call: ServiceCall) -> None:
+        manager = _manager(hass)
+        await manager.async_previous_stage(manager.slot(call.data[ATTR_SLOT]))
+
     async def reload_recipes(call: ServiceCall) -> None:
         await _manager(hass).async_reload_recipes()
 
     hass.services.async_register(DOMAIN, SERVICE_START, start_cook, schema=_START_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_STOP, stop_cook, schema=_SLOT_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_NEXT_STAGE, next_stage, schema=_SLOT_SCHEMA)
+    hass.services.async_register(DOMAIN, SERVICE_PREVIOUS_STAGE, previous_stage, schema=_SLOT_SCHEMA)
     async def configure_cook(call: ServiceCall) -> None:
         manager = _manager(hass)
         manager.configure_slot(

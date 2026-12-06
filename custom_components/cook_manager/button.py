@@ -1,4 +1,4 @@
-"""Buttons: start, stop and next stage for each slot."""
+"""Buttons: start, stop, next stage and previous stage for each slot."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ async def async_setup_entry(
                 CookButton(manager, slot, "start"),
                 CookButton(manager, slot, "stop"),
                 CookButton(manager, slot, "next_stage"),
+                CookButton(manager, slot, "previous_stage"),
             ]
         )
     async_add_entities(entities)
@@ -46,5 +47,7 @@ class CookButton(SlotEntity, ButtonEntity):
             await self.manager.async_start(self.slot, self._user_id)
         elif self._key == "stop":
             await self.manager.async_stop(self.slot)
+        elif self._key == "previous_stage":
+            await self.manager.async_previous_stage(self.slot)
         else:
             await self.manager.async_next_stage(self.slot)

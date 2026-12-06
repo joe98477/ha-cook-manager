@@ -103,13 +103,49 @@ back is the meat coming off the heat:
 
 - When the meat reaches its pull temperature the "take it off" alert is sent, and the cook
   stays where it is. The rest starts once the ambient falls and stays down for a minute, and is
-  timed from when the fall began. Next stage starts it by hand.
-- Taken off early, before the pull temperature, the rest starts after the ambient has stayed
+  timed from when the fall began. Next stage starts it by hand. If the probe is pulled out
+  instead and stops reporting, the rest starts from its last reading.
+- Taken off within 5 °C of the pull temperature, the rest starts after the ambient has stayed
   down for two and a half minutes.
+- Taken off further from the pull temperature, the meat is taken to be coming back: wrapped,
+  turned or sauced. The card shows "Off the grill", there is no time estimate and no grill
+  alert, and the cook carries on when the ambient climbs again (5 °C above its lowest, and
+  above the meat). If it is not back within half an hour the rest starts, timed from when it
+  came off. Next stage starts the rest straight away.
 
-This applies to the stage that cooks to the pull or target temperature. With a grill probe that
-stays in the grill, or none, the rest starts as soon as the pull temperature is reached, as
-there is nothing to see the meat come off with.
+With a grill probe that stays in the grill, or none, the rest starts as soon as the pull
+temperature is reached, as there is nothing to see the meat come off with.
+
+A rest that began too soon can be undone. **Back to cooking** on the card (the Previous stage
+button, or `cook_manager.previous_stage`) takes a resting cook back a stage, and a finished cook
+back to its cooking stage; the history keeps one entry for it. With a wireless probe the same
+happens by itself when a resting cook that is more than 5 °C short of its temperature is back
+in the heat.
+
+## Grill alerts and probes that read low
+
+The grill is low or high when it is more than the grill tolerance (15 °C unless changed in the
+setup options) from its target, for three minutes, once it has first reached that band. A grill
+that has not reached the band half an hour after a stage starts, and is no longer climbing, is
+reported low as well.
+
+A wireless probe's ambient sensor sits by the meat, not at the dome, and reads under the pit.
+When it is the grill probe:
+
+- It gets another 10 °C of room below the target before it counts as low.
+- Once the meat is wrapped the sensor is inside the wrap and its level means little. That is
+  taken to be so from when the meat comes off and goes back on, or from a recipe stage marked
+  `wrapped: true`. From then on there is no grill-low alert from the level, and the time
+  estimate goes by the meat's own rise.
+
+Whatever the probe, a slow fall is reported as the fuel running out: 10 °C down within an hour
+and a half, to below the band (or, under a wrap, to 5 °C or more below the target). The alert
+repeats for each further 10 °C, and is part of the "Too low or high" alerts. Lid openings do not
+count towards it.
+
+Meat that has not risen at all for 15 minutes is reported as stalled at any temperature, not
+only in the 55 to 82 °C band of the low-and-slow stall. "Stall detected" is off by default; turn
+it on per cook or in the setup options.
 
 ## Entities
 
@@ -127,7 +163,7 @@ For each slot (`Cook 1`, `Cook 2`, …):
 | `number.cook_1_target`, `number.cook_1_grill_target` | Targets; can be changed during a cook. |
 | `number.cook_1_weight` | Weight of the meat, optional; stored with the cook record. |
 | `text.cook_1_name` | Name used in alerts. |
-| `button.cook_1_start`, `button.cook_1_stop`, `button.cook_1_next_stage` | Controls. |
+| `button.cook_1_start`, `button.cook_1_stop`, `button.cook_1_next_stage`, `button.cook_1_previous_stage` | Controls. |
 
 Shared: `binary_sensor.cook_manager_cooking` (any cook running),
 `sensor.cook_manager_active_cooks`, `sensor.cook_manager_probes_online`.
@@ -246,7 +282,7 @@ The local protocol was worked out by the
 - `cook_manager.start_cook`: slot, plus any of name, probe, grill_probe, grill_controller,
   recipe, doneness, target, grill_target, weight. Probes and the controller are entity ids;
   the iKamand's own entities work here too.
-- `cook_manager.stop_cook`, `cook_manager.next_stage`: slot.
+- `cook_manager.stop_cook`, `cook_manager.next_stage`, `cook_manager.previous_stage`: slot.
 - `cook_manager.configure_cook`: slot, plus notify and alerts (see [Notifications](#notifications)).
 - `cook_manager.reload_recipes`
 
@@ -254,7 +290,7 @@ The local protocol was worked out by the
 
 Every alert is also fired as a `cook_manager_event` event with `slot`, `name`, `type` and
 `message`, for your own automations. Types: `started`, `stage_started`, `approaching`,
-`target_reached`, `done`, `stopped`, `grill_ready`, `grill_low`, `grill_high`,
+`target_reached`, `done`, `stopped`, `grill_ready`, `grill_low`, `grill_high`, `grill_falling`,
 `grill_recovered`, `probe_lost`, `probe_restored`, `stalled`, `lid_opened`, `lid_closed`,
 `on_heat`, `off_heat`. The last four are events only; no notification is sent for them.
 
@@ -278,9 +314,10 @@ stages:
     name: Smoke
     grill_temp: 120
     until: {meat_temp: 70}
-    notify: Wrap the brisket
+    notify: Wrap the brisket   # sent when this stage ends
   - id: wrapped
     name: Wrapped
+    wrapped: true              # a wireless probe's ambient sensor is under the wrap
     grill_temp: 135
     until: {meat_temp: pull}
   - id: rest
@@ -290,8 +327,10 @@ stages:
 ```
 
 A stage ends on exactly one of `meat_temp` (a number, `target`, or `pull` for target minus
-carryover), `grill_temp`, `minutes`, or `manual: true` (waits for Next stage). A recipe without
-stages cooks to the pull temperature and then rests for `rest_minutes`.
+carryover), `grill_temp`, `minutes`, or `manual: true` (waits for Next stage). A stage's `notify`
+text says what to do when it ends, and is sent in place of the next stage's name (for the last
+stage, in place of "done"). A recipe
+without stages cooks to the pull temperature and then rests for `rest_minutes`.
 
 ## Cook records
 

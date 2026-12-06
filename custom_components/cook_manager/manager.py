@@ -737,6 +737,16 @@ class CookManager:
         await self._async_handle_events(slot, events)
         self._changed()
 
+    async def async_previous_stage(self, slot: Slot) -> None:
+        """Back a stage: out of a rest that began too soon, or a finished cook back to cooking."""
+        if slot.cook is None:
+            return
+        events = slot.cook.previous_stage(time.time())
+        if not events:
+            return
+        await self._async_handle_events(slot, events)
+        self._changed()
+
     # ----- the tick -------------------------------------------------------
 
     @callback
@@ -779,6 +789,15 @@ class CookManager:
                 slot.grill_target = float(event.data["grill_temp"])
                 if slot.controller:
                     await self._async_set_controller_temp(slot, slot.grill_target)
+            elif (
+                event.type == EVENT_STAGE
+                and event.data.get("resumed")
+                and slot.controller
+                and cook is not None
+                and cook.grill_target is not None
+            ):
+                # Cooking again after a rest, which had let the controller go.
+                await self._async_set_controller_temp(slot, cook.grill_target)
             ended = event.type == EVENT_DONE or (event.type == EVENT_STOPPED and event.data.get("was_active"))
             if ended or (event.type == EVENT_STAGE and event.data.get("rest")):
                 await self._async_release_controller(slot)
@@ -822,6 +841,8 @@ class CookManager:
         except OSError as err:
             _LOGGER.warning("Cook record %s could not be written: %s", filename, err)
             filename = None
+        # A cook brought back from done and finished again replaces its earlier entry.
+        self.history = [item for item in self.history if item.get("started_at") != cook.started_at]
         self.history.insert(0, {**cook.summary(), "file": filename})
         del self.history[HISTORY_LIMIT:]
 
