@@ -154,6 +154,17 @@ const STYLE = `
   .stat .s { font-size: 12px; color: var(--secondary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .stat.warn .v { color: var(--cm-heat-2); }
 
+  /* A running cook: the dial with the figures beside it, not under it. */
+  .hero { display: flex; align-items: center; gap: 12px; margin: 8px 0; }
+  .hero .dial { width: 132px; margin: 0; flex: none; }
+  .hero .big { font-size: 36px; letter-spacing: -0.5px; }
+  .hero .cap { font-size: 10px; margin-bottom: 2px; }
+  .hero .under { font-size: 11.5px; margin-top: 3px; max-width: 66%; line-height: 1.2; }
+  .hero .stats { flex: 1; min-width: 0; grid-template-columns: 1fr; gap: 6px; margin: 0; }
+  .hero .stat { display: grid; grid-template-columns: auto 1fr; align-items: baseline; column-gap: 8px; padding: 6px 10px; text-align: right; border-radius: 12px; }
+  .hero .stat .l { margin: 0; text-align: left; }
+  .hero .stat .s { grid-column: 1 / -1; }
+
   .banner { border-radius: 12px; padding: 10px 12px; margin: 8px 0; font-weight: 600; font-size: 14px; display: flex; gap: 8px; align-items: center; }
   .banner.done { background: color-mix(in srgb, var(--cm-ok) 20%, transparent); color: var(--cm-ok); }
   .banner.bad { background: color-mix(in srgb, var(--error-color) 20%, transparent); color: var(--error-color); }
@@ -612,13 +623,14 @@ class CookManagerCookCard extends CookManagerBase {
     const moreStages = (a.stage_number || 1) < (a.stage_count || 1) || a.awaiting_pull;
     // Back to cooking: from a rest that began too soon, or a cook that finished short.
     const canGoBack = state === "resting" || state === "done";
+    // The recipe under the name, unless the cook is simply named after it.
+    const sub = [a.recipe && a.recipe !== "Manual" && a.recipe !== name ? a.recipe : null, a.doneness].filter(Boolean).join(" · ");
 
     return `
       <div class="head"><ha-icon icon="mdi:grill"></ha-icon><div class="title">${esc(name)}</div><span class="pill ${pill[0]}">${pill[1]}</span>${this._cog()}</div>
-      <div class="sub">${esc([a.recipe && a.recipe !== "Manual" ? a.recipe : null, a.doneness].filter(Boolean).join(" · "))}</div>
+      ${sub ? `<div class="sub">${esc(sub)}</div>` : ""}
       ${banners.join("")}
-      ${dial(fraction, centre, state === "cooking" ? "" : state === "resting" ? "rest" : "done")}
-      ${stats}
+      <div class="hero">${dial(fraction, centre, state === "cooking" ? "" : state === "resting" ? "rest" : "done")}${stats}</div>
       ${this._chart(pull)}
       ${stages}
       ${state === "cooking" ? `<div class="grid2">${this._stepper(e.target, "Meat target", "°")}${this._stepper(e.grill_target, "Grill target", "°")}</div>` : ""}
