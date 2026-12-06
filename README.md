@@ -328,7 +328,8 @@ stages:
 
 A stage ends on exactly one of `meat_temp` (a number, `target`, or `pull` for target minus
 carryover), `grill_temp`, `minutes`, or `manual: true` (waits for Next stage). A stage's `notify`
-text says what to do when it ends, and is sent in place of the next stage's name. A recipe
+text says what to do when it ends, and is sent in place of the next stage's name (for the last
+stage, in place of "done"). A recipe
 without stages cooks to the pull temperature and then rests for `rest_minutes`.
 
 ## Cook records

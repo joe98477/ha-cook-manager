@@ -225,6 +225,14 @@ def test_stage_notify_message_is_sent_when_the_stage_ends():
     stage_event = next(event for event in events if event.type == cook_mod.EVENT_STAGE)
     assert stage_event.message == "Two: Turn it over"
     assert stage_event.notify and stage_event.data["stage"] == "b"
+    # The last stage's text goes out with the end of the cook.
+    recipe = parse_recipe(
+        {"id": "one", "target": 60, "stages": [{"id": "rest", "rest": True, "until": {"minutes": 1}, "notify": "Slice and serve"}]}
+    )
+    cook = Cook(name="One", stages=build_stages(recipe), target=60)
+    cook.start(0)
+    events, _ = run(cook, 0, 120, lambda s: 60.0)
+    assert events[-1].type == cook_mod.EVENT_DONE and events[-1].message == "One: Slice and serve"
 
 
 def test_grill_alerts_and_recovery():
@@ -479,6 +487,14 @@ def test_grill_that_never_reaches_a_new_target_is_reported_low():
     events, t = run(cook, t, 20 * 60, lambda s: 72.0, lambda s: 112.0)
     assert types(events).count(cook_mod.EVENT_GRILL_LOW) == 2  # at half an hour, again 15 minutes on
     assert cook.grill_state == "low"
+    # The half hour carries on through a restart of Home Assistant.
+    cook = Cook(name="Brisket", stages=build_stages(recipe), target=93)
+    cook.start(0)
+    run(cook, 0, 600, lambda s: 60.0, lambda s: 120.0)
+    run(cook, 615, 10 * 60, lambda s: 71.0, lambda s: 112.0)
+    cook = Cook.from_dict(json.loads(json.dumps(cook.as_dict())))
+    events, _ = run(cook, 1230, 25 * 60, lambda s: 72.0, lambda s: 112.0)
+    assert cook_mod.EVENT_GRILL_LOW in types(events)
     # Still climbing after half an hour: no alert while it gains three degrees in ten minutes.
     cook = Cook(name="Roast", stages=build_stages(None), target=90, grill_target=150)
     cook.start(0)

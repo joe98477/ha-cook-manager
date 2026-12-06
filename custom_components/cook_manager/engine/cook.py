@@ -751,7 +751,9 @@ class Cook:
         self.finished_at = now
         self.eta_seconds = None
         self.stalled = False
-        return [CookEvent(EVENT_DONE, f"{self.name}: done", data={"max_meat": self.max_meat})]
+        # The last stage's own text, if it has one, says what to do now.
+        said = self.stages[self.stage_index].notify or "done"
+        return [CookEvent(EVENT_DONE, f"{self.name}: {said}", data={"max_meat": self.max_meat})]
 
     def _reset_grill_band(self, now: float) -> None:
         self._grill_ready = False
@@ -996,6 +998,7 @@ class Cook:
             "samples": [list(sample) for sample in self.samples],
             "controller_samples": [list(sample) for sample in self.controller_samples],
             "grill_ready": self._grill_ready,
+            "grill_band_since": self._grill_band_since,
             "awaiting_pull": self.awaiting_pull,
             "on_heat_at": self.on_heat_at,
             "grill_min": self._grill_min,
@@ -1045,6 +1048,8 @@ class Cook:
         cook.controller_samples = stored if len(stored) == len(cook.samples) else [(None, None)] * len(cook.samples)
         cook.log = list(data.get("log", []))
         cook._grill_ready = bool(data.get("grill_ready", False))
+        # Saved by a version that did not keep this: the stage start is close enough.
+        cook._grill_band_since = data.get("grill_band_since", cook.stage_started_at)
         cook.awaiting_pull = bool(data.get("awaiting_pull", False))
         # A cook saved by a version that did not watch for this is taken as already on.
         cook.on_heat_at = data["on_heat_at"] if "on_heat_at" in data else cook.started_at
