@@ -65,6 +65,22 @@ start_cook:
           step: 0.1
           mode: box
           unit_of_measurement: kg
+    pit:
+      example: Kamado Joe
+      selector:
+        text:
+    minutes:
+      example: 12
+      selector:
+        number:
+          min: 0
+          max: 1440
+          step: 1
+          mode: box
+          unit_of_measurement: min
+    turn_reminder:
+      selector:
+        boolean:
 
 stop_cook:
   fields:
@@ -119,3 +135,6 @@ configure_cook:
       example: '["target_reached", "done", "probe"]'
       selector:
         object:
+    turn_reminder:
+      selector:
+        boolean:

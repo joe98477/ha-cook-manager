@@ -18,6 +18,7 @@ from .const import (
     CARDS_URL,
     DOMAIN,
     OPTION_MANUAL,
+    OPTION_NONE,
     PLATFORMS,
     SERVICE_CONFIGURE,
     SERVICE_NEXT_STAGE,
@@ -43,6 +44,9 @@ ATTR_DONENESS = "doneness"
 ATTR_TARGET = "target"
 ATTR_GRILL_TARGET = "grill_target"
 ATTR_WEIGHT = "weight"
+ATTR_PIT = "pit"
+ATTR_MINUTES = "minutes"
+ATTR_TURN = "turn_reminder"
 
 _SLOT_SCHEMA = vol.Schema({vol.Required(ATTR_SLOT): vol.All(vol.Coerce(int), vol.Range(min=1))})
 
@@ -57,6 +61,9 @@ _START_SCHEMA = _SLOT_SCHEMA.extend(
         vol.Optional(ATTR_TARGET): vol.Coerce(float),
         vol.Optional(ATTR_GRILL_TARGET): vol.Coerce(float),
         vol.Optional(ATTR_WEIGHT): vol.All(vol.Coerce(float), vol.Range(min=0)),
+        vol.Optional(ATTR_PIT): vol.Any(None, cv.string),
+        vol.Optional(ATTR_MINUTES): vol.All(vol.Coerce(float), vol.Range(min=0, max=1440)),
+        vol.Optional(ATTR_TURN): cv.boolean,
     }
 )
 
@@ -64,6 +71,7 @@ _CONFIGURE_SCHEMA = _SLOT_SCHEMA.extend(
     {
         vol.Optional("notify"): vol.All(cv.ensure_list, [cv.string]),
         vol.Optional("alerts"): vol.Any(None, vol.All(cv.ensure_list, [vol.In(list(ALERT_GROUPS))])),
+        vol.Optional(ATTR_TURN): cv.boolean,
     }
 )
 
@@ -82,6 +90,11 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         manager = _manager(hass)
         slot = manager.slot(call.data[ATTR_SLOT])
         data = call.data
+        if ATTR_PIT in data:
+            # First: the grill probe, target and controller that follow are then the pit's.
+            pit = data[ATTR_PIT]
+            none = pit in (None, "", OPTION_NONE, OPTION_NONE.lower())
+            await manager.async_set_pit(slot, None if none else manager.pit(pit).id)
         if ATTR_NAME in data:
             manager.set_name(slot, data[ATTR_NAME])
         if ATTR_PROBE in data:
@@ -114,6 +127,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             await manager.async_set_grill_target(slot, data[ATTR_GRILL_TARGET])
         if ATTR_WEIGHT in data:
             manager.set_weight(slot, data[ATTR_WEIGHT])
+        if ATTR_MINUTES in data:
+            manager.set_minutes(slot, data[ATTR_MINUTES])
+        if ATTR_TURN in data:
+            manager.configure_slot(slot, turn=data[ATTR_TURN])
         await manager.async_start(slot, call.context.user_id)
 
     async def stop_cook(call: ServiceCall) -> None:
@@ -142,6 +159,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             notify=call.data.get("notify"),
             alerts=call.data.get("alerts"),
             reset_alerts="alerts" in call.data and call.data["alerts"] is None,
+            turn=call.data.get(ATTR_TURN),
         )
 
     hass.services.async_register(DOMAIN, SERVICE_RELOAD_RECIPES, reload_recipes)

@@ -9,13 +9,17 @@ that is a temperature sensor), so probes from different brands can be mixed in o
 device it talks to itself: the Kamado Joe iKamand, whose cloud service has been shut down
 (see [iKamand](#ikamand)).
 
-**Status: early (0.6.0).** Tested against Home Assistant 2026.10.
+**Status: early (0.10.0).** Tested against Home Assistant 2026.10.
 
 ## What it does
 
 - **Cook slots.** A fixed number of slots (default 4), each one a cook that can run at the same time.
+- **Pits.** Name your grills and smokers and each becomes a pit: one pit probe, one target and
+  one controller for every cook in it, and one set of grill alerts (see [Pits](#pits)).
 - **Probe pool.** You choose which temperature sensors are probes. A slot offers the ones that
-  have a reading right now.
+  have a reading right now and are not in another cook's meat.
+- **Cooks by the clock.** For food too thin for a probe a cook can run for a number of minutes
+  instead of to a temperature (see [Cooking by time](#cooking-by-time)).
 - **Meat and grill probes.** Each slot takes a meat probe, and optionally a grill probe. Choosing a
   wireless probe sets its own ambient sensor as the grill probe.
 - **Lid and off the heat.** A sharp fall of the grill temperature is read as the lid opening, or
@@ -49,6 +53,7 @@ and restart.
 | Option | Meaning |
 |---|---|
 | Cook slots | How many cooks can run at once (1 to 8). |
+| Pits | Names of your grills and smokers, for example `Kamado Joe` and `Barrel smoker`. Optional (see [Pits](#pits)). |
 | Probes | Temperature sensors to offer as probes. A climate entity is read through its current temperature. |
 | Grill controllers | Climate entities from other integrations that may be handed the grill target. |
 | iKamand address | IP address of an iKamand for Cook Manager to talk to directly. Optional. |
@@ -60,6 +65,61 @@ and restart.
 | Probe silent for | Minutes without a report after which a sensor probe counts as having no reading. For thermometers that keep their last temperature after the link drops. 0 (the default) turns it off. |
 | Approaching alert | Degrees before a meat target at which to alert. |
 | Grill band | How far the grill may sit from its target before an alert. |
+
+## Pits
+
+With more than one grill going, and more than one person cooking, the grill belongs to the pit and
+not to each cook. Name your pits under **Pits** in the setup options. Each pit then has:
+
+- **A pit probe**, chosen on the pit. Thermometers move between pits, so it is a setting you change
+  when you light the pit, not part of the setup options. It can be changed while the pit is lit.
+- **A target**, the one grill target of every cook in the pit.
+- **A controller**, if you use one: a built-in iKamand or a climate entity. Leave it at None to
+  run the pit by hand.
+- **Lit or not.** Light the pit and it is watched from then on: up to temperature, above or below
+  its band, losing heat, lid open. No cook is needed, so a smoker can be lit with a thermometer in
+  it an hour before the meat and its probes go on. Starting a cook in a pit lights it. The pit goes
+  off, and its controller is let go, when the last cook on its grill ends or goes to its rest; a
+  lit pit with nothing on can be put out by hand.
+
+A cook is put in a pit with **Add a cook** on the pit card (or `select.cook_1_pit`). In a pit:
+
+- Its grill probe, grill target and controller are the pit's. Changing one from a cook changes it
+  for the pit.
+- Without a pit probe a wireless meat probe still brings its own ambient sensor, as outside a pit.
+  With a pit probe the ambient sensor is read beside it
+  (see [A wireless meat probe with a separate pit probe](#a-wireless-meat-probe-with-a-separate-pit-probe)).
+- **Grill alerts are sent once for the pit**, not once for each cook in it, to whoever lit the pit
+  and everyone with a cook running in it. The title is the pit's name. The cooks still show the
+  grill state, and their `grill_*` events still fire.
+- **Meat alerts name the pit**: "🍗 Chicken · Kamado Joe".
+- A recipe stage that sets a grill temperature (a sear after a slow start) moves the pit's target
+  only while that cook is the only one cooking in the pit. Choosing a recipe sets the target of a
+  pit that is not lit and has no other cook waiting in it; otherwise the pit stays as it was set,
+  and the cook card offers the recipe's temperature with one tap.
+
+A meat probe in a running cook is not offered to another cook, nor as a grill or pit probe, and
+the probe of a lit pit is not offered as a meat probe. The ambient sensors of wireless probes are
+offered as grill and pit probes only.
+
+Pits are optional. With none named, everything works slot by slot as before.
+
+## Cooking by time
+
+Set **By time** on the cook card (or `number.cook_1_cook_time` above 0) and the cook runs for that
+many minutes. No meat probe is needed. One can still be chosen; its temperature is shown and
+recorded but does not end the cook.
+
+- The recipe's stages are left out: the cook is the minutes, then the recipe's rest if it has one.
+- "2 min to go" is sent two minutes before the end (one minute for cooks under ten minutes, none
+  under four), then "Time is up, take it off".
+- **Remind me to turn** sends "Turn it over" half-way. It is on to begin with for recipes that
+  turn their meat.
+- The cook time can be changed while it runs. **Take it off now** ends it early and starts the
+  rest; a cook with no rest is ended with Stop.
+- When it is done, **Same again** starts the same cook over, for the next batch.
+
+Setting the cook time back to 0 cooks to the meat target again.
 
 ## Probes that are not really there
 
@@ -195,11 +255,24 @@ For each slot (`Cook 1`, `Cook 2`, …):
 | `select.cook_1_recipe`, `select.cook_1_doneness` | Recipe and doneness; choosing them fills in the targets. |
 | `number.cook_1_target`, `number.cook_1_grill_target` | Targets; can be changed during a cook. |
 | `number.cook_1_weight` | Weight of the meat, optional; stored with the cook record. |
+| `select.cook_1_pit` | The pit the cook is in, or None. |
+| `number.cook_1_cook_time` | Minutes for a cook by the clock; 0 cooks to the meat target. |
 | `text.cook_1_name` | Name used in alerts. |
 | `button.cook_1_start`, `button.cook_1_stop`, `button.cook_1_next_stage`, `button.cook_1_previous_stage` | Controls. |
 
+For each pit (here one named `Kamado Joe`), on a device of its own:
+
+| Entity | Purpose |
+|---|---|
+| `sensor.kamado_joe` | Status: off, heating, ready, low, high. Attributes carry the probe, controller, target, fan output, lid, who lit it and its cook slots. |
+| `sensor.kamado_joe_temperature` | The pit probe's reading. |
+| `select.kamado_joe_pit_probe`, `select.kamado_joe_controller` | What reads the pit and what holds its temperature. |
+| `number.kamado_joe_target` | The pit's target. |
+| `switch.kamado_joe_lit` | On while the pit is watched. Refuses to turn off while meat is cooking in the pit. |
+
 Shared: `binary_sensor.cook_manager_cooking` (any cook running),
-`sensor.cook_manager_active_cooks`, `sensor.cook_manager_probes_online`.
+`sensor.cook_manager_active_cooks`, `sensor.cook_manager_probes_online` (each probe with what is
+using it).
 
 ## Notifications
 
@@ -220,6 +293,9 @@ values are attributes of `sensor.cook_1`.
 If the person has no phone that can be found, or the cook was started by an automation, the
 "everyone" list is used.
 
+When a cook is stopped its slot goes back to **Whoever starts the cook**, so the next person to
+use the slot does not send their alerts to the last one's list.
+
 On phones with the Home Assistant app each cook has one notification that updates in place and is
 removed when the cook is stopped. Between alerts it is kept up to date: the first line is where
 the cook stands now ("Meat 52° of 73°, about 12 min · grill 141°"), and under it the last alert
@@ -238,15 +314,37 @@ band" are off by default. Every alert still fires as an event either way.
 
 ## Dashboard cards
 
-Four cards come with the integration. There is nothing to install or register; after a restart
+Five cards come with the integration. There is nothing to install or register; after a restart
 they are in the card picker under "Cook Manager".
+
+```yaml
+type: custom:cook-manager-pit-card
+```
+
+Every pit, each with its cooks under it. For several cooks at once this one card takes the place
+of a cook card for each slot. A pit shows its temperature against its target, the controller's fan
+(or how long it has been lit), **Light the pit** and the pit target; the cog opens its probe and
+controller. Under it is one line for each cook: a ring that fills as it cooks, the name, the time
+left, the meat temperature against its pull temperature, and the initial of whoever started it when
+that is not you. Tap a line and the whole cook unfolds in place, the same as the cook card. **Add a
+cook** takes a free slot, clears what the last cook left in it and opens its setup, already in that
+pit. When someone else is cooking too, **All cooks / Mine** appears at the top. Cooks in no pit are
+listed under "Other cooks".
+
+`pit: Kamado Joe` shows that one pit only, for a page or a column for each pit.
+
+A slot is held from **Add a cook** until its cook is stopped or **Remove** is pressed. When every
+slot is held, the one that was set up and never started the longest ago (and more than five
+minutes ago) is given to the next person, and failing that the cook that finished longest ago. Raise **Cook slots** in the setup
+options if you run out.
 
 ```yaml
 type: custom:cook-manager-cook-card
 slot: 1
 ```
 
-One cook slot. While idle it is the setup: name, recipe, doneness, probes, targets, Start. The
+One cook slot. While idle it is the setup: name, recipe, doneness, pit, probes, to a temperature
+or by time, targets, Start. The
 cog opens the slot's settings: who gets its alerts, which alerts, grill controller and weight. While a cook runs it shows the meat temperature on a dial that fills
 towards the pull temperature, the grill, the time left and when it will be ready, the rate, the
 curve since the start, the recipe stages, and Next stage and Stop.
@@ -265,7 +363,8 @@ show_idle: false
 ```
 
 A small card for a home page: one line for each running cook with its temperature, pull
-temperature, time left and a ring that fills as it cooks. Tapping it opens `navigation_path`.
+temperature, time left and a ring that fills as it cooks. With pits, the cooks are grouped under
+a line for each lit pit with its temperature and state. Tapping it opens `navigation_path`.
 With `show_idle: false` it takes no space while nothing is cooking.
 
 ```yaml
@@ -316,11 +415,15 @@ The local protocol was worked out by the
 
 ## Services
 
-- `cook_manager.start_cook`: slot, plus any of name, probe, grill_probe, grill_controller,
-  recipe, doneness, target, grill_target, weight. Probes and the controller are entity ids;
-  the iKamand's own entities work here too.
+- `cook_manager.start_cook`: slot, plus any of name, pit, probe, grill_probe, grill_controller,
+  recipe, doneness, target, grill_target, weight, minutes, turn_reminder. Probes and the
+  controller are entity ids; the iKamand's own entities work here too. `pit` is a pit's name;
+  `minutes` above 0 makes it a cook by the clock. Like the other fields it stays with the slot:
+  send `minutes: 0` to cook to a temperature in a slot that was last used by the clock.
 - `cook_manager.stop_cook`, `cook_manager.next_stage`, `cook_manager.previous_stage`: slot.
-- `cook_manager.configure_cook`: slot, plus notify and alerts (see [Notifications](#notifications)).
+- `cook_manager.configure_cook`: slot, plus notify, alerts (see [Notifications](#notifications))
+  and turn_reminder.
+- A pit is lit and put out with its switch, and set with its selects and number.
 - `cook_manager.reload_recipes`
 
 ## Events
@@ -330,6 +433,12 @@ Every alert is also fired as a `cook_manager_event` event with `slot`, `name`, `
 `target_reached`, `done`, `stopped`, `grill_ready`, `grill_low`, `grill_high`, `grill_falling`,
 `grill_recovered`, `probe_lost`, `probe_restored`, `stalled`, `lid_opened`, `lid_closed`,
 `on_heat`, `off_heat`, and `turn`. `lid_opened`, `lid_closed`, `on_heat` and `off_heat` are events only; no notification is sent for them.
+
+A pit fires the same event with `pit` (its id), `name` (its name) and `slot: null`: `pit_lit`,
+`pit_out`, and its own `grill_ready`, `grill_low`, `grill_high`, `grill_falling`,
+`grill_recovered`, `lid_opened` and `lid_closed`. A cook in a pit still fires its own grill events
+with its `slot`, so an automation on `grill_low` that should act once for a pit can filter on
+`slot` being null.
 
 ## Your own recipes
 
@@ -381,6 +490,7 @@ rest. The `columns` entry names the columns. A twelve hour cook is about 50 KB. 
 Home Assistant recorder purge. They are plain files, so they can be backed up, graphed or shared.
 
 Set `number.cook_1_weight` before starting if you know it; weight is stored with the record.
+The record also says which pit the cook was in, and for a cook by the clock its minutes.
 
 ## Food safety
 

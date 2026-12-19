@@ -1,4 +1,4 @@
-"""Websocket commands for the cook history card."""
+"""Websocket commands for the dashboard cards: the cook history, and a free slot for a new cook."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import voluptuous as vol
 
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN
 
@@ -22,6 +23,8 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_history)
     websocket_api.async_register_command(hass, ws_record)
     websocket_api.async_register_command(hass, ws_delete)
+    websocket_api.async_register_command(hass, ws_new_cook)
+    websocket_api.async_register_command(hass, ws_release_cook)
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/history"})
@@ -55,3 +58,39 @@ async def ws_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnect
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "That cook is not in the history")
         return
     connection.send_result(msg["id"], {"cooks": manager.history_list()})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/new_cook", vol.Optional("pit"): vol.Any(None, str)}
+)
+@websocket_api.async_response
+async def ws_new_cook(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """A slot for a new cook, cleared of what the last one left in it, in the pit asked for."""
+    manager = _manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Cook Manager is not set up")
+        return
+    try:
+        slot = await manager.async_new_cook(msg.get("pit"))
+    except HomeAssistantError as err:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_ALLOWED, str(err))
+        return
+    connection.send_result(msg["id"], {"slot": slot.index})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/release_cook", vol.Required("slot"): int})
+@websocket_api.async_response
+async def ws_release_cook(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Give a slot back once its cook is over."""
+    manager = _manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Cook Manager is not set up")
+        return
+    try:
+        await manager.async_release(manager.slot(msg["slot"]))
+    except HomeAssistantError as err:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_ALLOWED, str(err))
+        return
+    connection.send_result(msg["id"], {})

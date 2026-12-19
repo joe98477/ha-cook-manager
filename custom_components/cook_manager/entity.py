@@ -9,7 +9,7 @@ from homeassistant.helpers.entity import Entity
 
 from .const import DOMAIN, SIGNAL_UPDATE
 from .ikamand import Ikamand
-from .manager import CookManager, Slot
+from .manager import CookManager, Pit, Slot
 
 
 class _CookManagerEntity(Entity):
@@ -57,6 +57,24 @@ class SlotEntity(_CookManagerEntity):
             name=f"Cook {slot.index}",
             manufacturer="Cook Manager",
             model="Cook slot",
+            entry_type=DeviceEntryType.SERVICE,
+        )
+
+
+class PitEntity(_CookManagerEntity):
+    """Entity on a pit's device."""
+
+    def __init__(self, manager: CookManager, pit: Pit, key: str) -> None:
+        super().__init__(manager)
+        entry_id = manager.entry.entry_id
+        self.pit = pit
+        self._attr_translation_key = f"pit_{key}"
+        self._attr_unique_id = f"{entry_id}_pit_{pit.id}_{key}"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, f"{entry_id}_pit_{pit.id}")},
+            name=pit.name,
+            manufacturer="Cook Manager",
+            model="Pit",
             entry_type=DeviceEntryType.SERVICE,
         )
 
