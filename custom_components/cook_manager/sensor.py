@@ -14,10 +14,11 @@ from homeassistant.util import dt as dt_util
 
 from . import CookManagerConfigEntry
 from .engine import CookStatus
-from .const import IKAMAND_CHANNELS
-from .entity import HubEntity, IkamandEntity, SlotEntity
+from .engine.pit import PIT_HEATING, PIT_HIGH, PIT_LOW, PIT_READY
+from .const import IKAMAND_CHANNELS, PIT_OFF
+from .entity import HubEntity, IkamandEntity, PitEntity, SlotEntity
 from .ikamand import Ikamand
-from .manager import CookManager, Slot
+from .manager import CookManager, Pit, Slot
 
 
 async def async_setup_entry(
@@ -39,6 +40,8 @@ async def async_setup_entry(
                 StageSensor(manager, slot),
             ]
         )
+    for pit in manager.pits.values():
+        entities.extend([PitStatusSensor(manager, pit), PitTemperatureSensor(manager, pit)])
     for device in manager.ikamands.values():
         entities.extend(IkamandTemperatureSensor(manager, device, channel) for channel in IKAMAND_CHANNELS)
         entities.append(IkamandFanSensor(manager, device))
@@ -80,6 +83,69 @@ def _iso(timestamp: float | None) -> str | None:
     return dt_util.utc_from_timestamp(timestamp).isoformat()
 
 
+def _user_name(manager: CookManager, user_id: str | None) -> str | None:
+    """The name of the person a Home Assistant user is, for showing whose cook it is."""
+    person = manager._person_for_user(user_id)
+    state = manager.hass.states.get(person) if person else None
+    return state.name if state is not None else None
+
+
+class PitStatusSensor(PitEntity, SensorEntity):
+    """off, or while the pit is lit: heating, ready, low or high. Attributes carry the detail."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = [PIT_OFF, PIT_HEATING, PIT_READY, PIT_LOW, PIT_HIGH]
+    _attr_name = None  # the main entity of the pit
+
+    def __init__(self, manager: CookManager, pit: Pit) -> None:
+        super().__init__(manager, pit, "status")
+
+    @property
+    def native_value(self) -> str:
+        return self.pit.watch.state if self.pit.watch is not None else PIT_OFF
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        pit, manager = self.pit, self.manager
+        watch = pit.watch
+        labels = {**manager.probe_labels(), **manager.controller_labels()}
+        controller = manager.controller_reading(pit.controller) if pit.active else None
+        temperature = manager.reading(pit.probe)
+        return {
+            "pit": pit.id,
+            "pit_name": pit.name,
+            "order": pit.order,
+            "probe": pit.probe,
+            "probe_name": labels.get(pit.probe, pit.probe) if pit.probe else None,
+            "controller": pit.controller,
+            "controller_name": labels.get(pit.controller, pit.controller) if pit.controller else None,
+            "target": pit.target,
+            "temperature": round(temperature, 1) if temperature is not None else None,
+            "output": controller[1] if controller else None,
+            "lid_open": watch.lid_open if watch else False,
+            "falling": watch.falling if watch else False,
+            "started": _iso(watch.started_at) if watch else None,
+            "started_by_user": pit.started_by if watch else None,
+            "started_by": _user_name(manager, pit.started_by) if watch else None,
+            "slots": [slot.index for slot in manager.pit_slots(pit)],
+        }
+
+
+class PitTemperatureSensor(PitEntity, SensorEntity):
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 1
+
+    def __init__(self, manager: CookManager, pit: Pit) -> None:
+        super().__init__(manager, pit, "temperature")
+
+    @property
+    def native_value(self) -> float | None:
+        value = self.manager.reading(self.pit.probe)
+        return round(value, 1) if value is not None else None
+
+
 class StatusSensor(SlotEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_options = [status.value for status in CookStatus]
@@ -96,6 +162,7 @@ class StatusSensor(SlotEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         slot = self.slot
         cook = slot.cook
+        pit = self.manager.pit_of(slot)
         attrs: dict[str, Any] = {
             "slot": slot.index,
             "cook_name": (cook.name if cook and cook.status != CookStatus.IDLE else slot.name) or None,
@@ -108,9 +175,27 @@ class StatusSensor(SlotEntity, SensorEntity):
             "notify_choices": [list(item) for item in self.manager.notify_options().items()],
             "alerts": list(self.manager.slot_alerts(slot)),
             "alerts_custom": slot.alerts is not None,
+            "pit": slot.pit,
+            "pit_name": pit.name if pit else None,
+            "pit_probe": bool(pit and pit.probe),
+            "claimed": slot.claimed_at is not None,
+            "recipe_grill": self.manager.recipe_grill(slot),
+            "pits": [list(item) for item in self.manager.pit_labels().items()],
+            "timed": slot.minutes > 0,
+            "minutes": slot.minutes or None,
+            "turn_reminder": self.manager.turn_wanted(slot),
         }
         if cook is None or cook.status == CookStatus.IDLE:
             return attrs
+        attrs.update(
+            {
+                "timed": cook.timed,
+                "minutes": cook.minutes,
+                "turn_reminder": cook.turn_at is not None,
+                "started_by_user": slot.started_by,
+                "started_by": _user_name(self.manager, slot.started_by),
+            }
+        )
         stage = cook.stage
         attrs.update(
             {
@@ -262,12 +347,14 @@ class ProbesOnlineSensor(HubEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         labels = self.manager.probe_labels()
+        users = self.manager.probe_users()
         return {
             "probes": [
                 {
                     "entity_id": entity_id,
                     "name": labels[entity_id],
                     "temperature": round(self.manager.reading(entity_id) or 0.0, 1),
+                    "used_by": users.get(entity_id),
                 }
                 for entity_id in self.manager.online_probes()
             ]

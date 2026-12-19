@@ -238,3 +238,16 @@ def build_stages(recipe: Recipe | None, *, rest_minutes: float | None = None) ->
             Stage(id="rest", name="Rest", until_kind=UNTIL_MINUTES, until_value=float(rest), rest=True)
         )
     return stages
+
+
+def timed_stages(minutes: float, recipe: Recipe | None = None) -> list[Stage]:
+    """Stages for a cook by the clock: cook for the minutes, then the recipe's rest if it has one."""
+    stages = [Stage(id="cook", name="Cook", until_kind=UNTIL_MINUTES, until_value=float(minutes))]
+    rest = next((stage for stage in (recipe.stages if recipe else ()) if stage.rest), None)
+    if rest is not None:
+        stages.append(rest)
+    elif recipe is not None and recipe.rest_minutes > 0:
+        stages.append(
+            Stage(id="rest", name="Rest", until_kind=UNTIL_MINUTES, until_value=float(recipe.rest_minutes), rest=True)
+        )
+    return stages

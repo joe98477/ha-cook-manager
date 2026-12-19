@@ -7,7 +7,7 @@ talks to Home Assistant.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from collections.abc import Callable
 from typing import Any
@@ -84,6 +84,9 @@ WRAP_SECONDS = 10 * 60
 TURN_LEAD_SECONDS = 4 * 60
 TURN_WINDOW = 0.10
 TURN_MIN_SPAN = 15.0  # degrees still to rise when the meat went on, or there is no reminder
+# A cook by the clock says it is nearly time this long before the end: two minutes for a cook
+# of ten minutes or more, one minute for a cook of four or more, nothing for a shorter one.
+TIMED_LEAD = ((600.0, 120.0), (240.0, 60.0))
 
 EVENT_STARTED = "started"
 EVENT_STAGE = "stage_started"
@@ -104,6 +107,7 @@ EVENT_LID_CLOSED = "lid_closed"
 EVENT_OFF_HEAT = "off_heat"
 EVENT_ON_HEAT = "on_heat"
 EVENT_TURN = "turn"
+GRILL_EVENTS = (EVENT_GRILL_READY, EVENT_GRILL_LOW, EVENT_GRILL_HIGH, EVENT_GRILL_FALLING, EVENT_GRILL_OK)
 
 
 class CookStatus(StrEnum):
@@ -190,6 +194,8 @@ class Cook:
         grill_follows_meat: bool = False,
         has_ambient: bool = False,
         turn_at: float | None = None,
+        timed: bool = False,
+        quiet_grill: bool = False,
         weight_kg: float | None = None,
         pre_alert: float = 5.0,
         grill_tolerance: float = 15.0,
@@ -215,8 +221,15 @@ class Cook:
         # probe). The ambient shows the meat going on and coming off; the pit probe the grill.
         self.has_ambient = has_ambient
         # Fraction of the rise from going on to the pull temperature at which to turn the meat.
+        # For a cook by the clock it is the fraction of the time.
         self.turn_at = turn_at
         self.turned = False
+        # A cook by the clock: its cooking stage runs for a number of minutes and no meat
+        # temperature ends it. A meat probe, if there is one, is only shown.
+        self.timed = timed
+        # The pit this cook is in sends the grill alerts, once for all its cooks.
+        self.quiet_grill = quiet_grill
+        self._quiet_stage = False
         self.weight_kg = weight_kg
         self.log: list[dict[str, Any]] = []
         self.pre_alert = pre_alert
@@ -264,6 +277,7 @@ class Cook:
 
         self._approaching_sent = False
         self._reach_count = 0
+        self._timed_progress = 0.0
         self._grill_ready = False
         self._grill_band_since: float | None = None
         self._grill_out_since: float | None = None
@@ -364,11 +378,11 @@ class Cook:
         stage = self.stage
         if stage is None:
             return None
-        if self.status == CookStatus.RESTING:
+        if self.status == CookStatus.RESTING or self._timed_stage(stage):
             if stage.until_kind == UNTIL_MINUTES and self.stage_started_at is not None:
                 return max(float(stage.until_value) * 60 - (now - self.stage_started_at), 0.0)
             return None
-        if self.eta_seconds is None or self.eta_at is None:
+        if self.timed or self.eta_seconds is None or self.eta_at is None:
             return None
         return max(self.eta_seconds - (now - self.eta_at), 0.0)
 
@@ -387,6 +401,13 @@ class Cook:
             parts = [f"Resting, {time_left} left" if time_left else "Resting"]
             if meat:
                 parts.append(f"meat {meat}")
+            return " · ".join(parts)
+        if self.timed:
+            parts = [f"{time_left} left" if time_left else "Cooking"]
+            if meat:
+                parts.append(f"meat {meat}")
+            if self.grill is not None:
+                parts.append(f"grill {self._t(self.grill)}°")
             return " · ".join(parts)
         if meat is None:
             first = "No reading from the probe"
@@ -407,11 +428,25 @@ class Cook:
             parts.append(f"grill {self._t(self.grill)}°")
         return " · ".join(parts)
 
+    def _timed_stage(self, stage: Stage | None) -> bool:
+        """The stage of a cook by the clock that runs for its minutes."""
+        return bool(self.timed and stage is not None and stage.until_kind == UNTIL_MINUTES and not stage.rest)
+
+    @property
+    def minutes(self) -> float | None:
+        """How long a cook by the clock cooks for."""
+        for stage in self.stages:
+            if self._timed_stage(stage):
+                return float(stage.until_value)  # type: ignore[arg-type]
+        return None
+
     def progress(self) -> float | None:
         if self.status == CookStatus.DONE:
             return 100.0
         if self.status == CookStatus.RESTING:
             return 100.0
+        if self.timed:
+            return self._timed_progress
         if self.meat is None or self.start_meat is None:
             return None
         span = self.pull_temp - self.start_meat
@@ -429,6 +464,8 @@ class Cook:
         self.controller_samples = []
         self.ambient_samples = []
         self.turned = False
+        self._quiet_stage = False
+        self._timed_progress = 0.0
         self._below_pit_since = None
         self.start_meat = None
         self.max_meat = None
@@ -505,6 +542,13 @@ class Cook:
         self.grill_target = grill_target
         self._reset_grill_band(now)
 
+    def set_minutes(self, minutes: float) -> None:
+        """Change how long a cook by the clock cooks for. The time already cooked counts."""
+        for index, stage in enumerate(self.stages):
+            if self._timed_stage(stage):
+                self.stages[index] = replace(stage, until_value=float(minutes))
+                self._approaching_sent = False
+
     # ----- the tick -------------------------------------------------------
 
     def update(
@@ -519,6 +563,21 @@ class Cook:
 
         `ambient` is the meat probe's own ambient sensor when the grill probe is another one.
         """
+        events = self._update(now, meat, grill, controller, ambient)
+        if self.quiet_grill:
+            for event in events:
+                if event.type in GRILL_EVENTS:
+                    event.notify = False
+        return events
+
+    def _update(
+        self,
+        now: float,
+        meat: float | None,
+        grill: float | None,
+        controller: tuple[float | None, float | None] | None,
+        ambient: float | None,
+    ) -> list[CookEvent]:
         self.grill = grill
         self.ambient = ambient if self.has_ambient and not self.grill_follows_meat else None
         # The reading that goes where the meat goes.
@@ -782,7 +841,23 @@ class Cook:
         temperature. How fast the meat is rising moves it within a tenth either side: the
         turn is due when the centre is `TURN_LEAD_SECONDS` of rise short of half-way.
         """
-        if self.turn_at is None or self.turned or not self._pull_stage(stage):
+        if self.turn_at is None or self.turned:
+            return []
+        if self._timed_stage(stage):
+            total = float(stage.until_value) * 60  # type: ignore[arg-type]
+            elapsed = now - (self.stage_started_at if self.stage_started_at is not None else now)
+            if elapsed < self.turn_at * total:
+                return []
+            self.turned = True
+            left = max(round((total - elapsed) / 60), 0)
+            return [
+                CookEvent(
+                    EVENT_TURN,
+                    f"{self.name}: turn it over, {left} min left",
+                    data={"temperature": self.meat, "fraction": round(elapsed / total, 2)},
+                )
+            ]
+        if not self._pull_stage(stage):
             return []
         if self.waiting or self.off_heat_since is not None or self.meat is None or self.start_meat is None:
             return []
@@ -819,7 +894,37 @@ class Cook:
         if stage.until_kind == UNTIL_MANUAL:
             return False
         if stage.until_kind == UNTIL_MINUTES:
-            return self.stage_started_at is not None and now - self.stage_started_at >= float(stage.until_value) * 60
+            if self.stage_started_at is None:
+                return False
+            total = float(stage.until_value) * 60  # type: ignore[arg-type]
+            elapsed = now - self.stage_started_at
+            if not self._timed_stage(stage):
+                return elapsed >= total
+            self._timed_progress = round(min(max(elapsed / total * 100.0, 0.0), 100.0), 1)
+            if elapsed < total:
+                lead = next((lead for least, lead in TIMED_LEAD if total >= least), 0.0)
+                if lead and not self._approaching_sent and total - elapsed <= lead:
+                    self._approaching_sent = True
+                    left = max(round((total - elapsed) / 60), 1)
+                    events.append(
+                        CookEvent(
+                            EVENT_APPROACHING,
+                            f"{self.name}: {left} min to go",
+                            data={"seconds_left": round(total - elapsed), "stage": stage.id},
+                        )
+                    )
+                return False
+            if self.stage_index + 1 < len(self.stages):
+                # Said once: the rest that follows starts without a second alert.
+                self._quiet_stage = True
+                events.append(
+                    CookEvent(
+                        EVENT_TARGET,
+                        f"{self.name}: time is up, take it off",
+                        data={"minutes": float(stage.until_value)},  # type: ignore[arg-type]
+                    )
+                )
+            return True
         threshold = self.stage_threshold(stage)
         reading = meat if stage.until_kind == UNTIL_MEAT else grill
         if threshold is None or reading is None:
@@ -892,11 +997,12 @@ class Cook:
             self.stalled = False
         # What to do next is said as the stage before it ends.
         said = leaving.notify if leaving is not None and leaving.notify else stage.name
+        quiet, self._quiet_stage = self._quiet_stage, False
         return [
             CookEvent(
                 EVENT_STAGE,
                 f"{self.name}: {said}",
-                notify=index > 0 or resumed,
+                notify=(index > 0 or resumed) and not quiet,
                 data={
                     "stage": stage.id,
                     "stage_name": stage.name,
@@ -920,7 +1026,8 @@ class Cook:
         self.eta_seconds = None
         self.stalled = False
         # The last stage's own text, if it has one, says what to do now.
-        said = self.stages[self.stage_index].notify or "done"
+        last = self.stages[self.stage_index]
+        said = last.notify or ("time is up, take it off" if self._timed_stage(last) else "done")
         return [CookEvent(EVENT_DONE, f"{self.name}: {said}", data={"max_meat": self.max_meat})]
 
     def _reset_grill_band(self, now: float) -> None:
@@ -1041,7 +1148,7 @@ class Cook:
         ]
 
     def _update_estimate(self, now: float) -> list[CookEvent]:
-        if not self.expects_meat:
+        if not self.expects_meat or self.timed:
             return []
         if self.waiting:
             estimate = Estimate(None, None, method="waiting")
@@ -1116,6 +1223,8 @@ class Cook:
             "max_meat": self.max_meat,
             "weight_kg": self.weight_kg,
             "completed": self.status == CookStatus.DONE,
+            "timed": self.timed,
+            "minutes": self.minutes,
         }
 
     def record(self) -> dict[str, Any]:
@@ -1165,6 +1274,9 @@ class Cook:
             "has_ambient": self.has_ambient,
             "turn_at": self.turn_at,
             "turned": self.turned,
+            "timed": self.timed,
+            "quiet_grill": self.quiet_grill,
+            "approaching_sent": self._approaching_sent,
             "ambient_samples": list(self.ambient_samples),
             "weight_kg": self.weight_kg,
             "log": list(self.log),
@@ -1219,6 +1331,8 @@ class Cook:
             grill_follows_meat=data.get("grill_follows_meat", False),
             has_ambient=data.get("has_ambient", False),
             turn_at=data.get("turn_at"),
+            timed=bool(data.get("timed", False)),
+            quiet_grill=bool(data.get("quiet_grill", False)),
             weight_kg=data.get("weight_kg"),
             pre_alert=data.get("pre_alert", 5.0),
             grill_tolerance=data.get("grill_tolerance", 15.0),
@@ -1249,6 +1363,7 @@ class Cook:
                 fall.open = True
                 fall.ref, fall.since, fall.low = saved
         cook.turned = bool(data.get("turned", False))
+        cook._approaching_sent = bool(data.get("approaching_sent", False))
         ambient = list(data.get("ambient_samples", []))
         cook.ambient_samples = ambient if len(ambient) == len(cook.samples) else [None] * len(cook.samples)
         off = data.get("off_heat")

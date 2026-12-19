@@ -6,6 +6,7 @@
         "description": "Choose the probes to cook with. Everything here can be changed later.",
         "data": {
           "slots": "Cook slots",
+          "pits": "Pits",
           "probes": "Probes",
           "grill_controllers": "Grill controllers",
           "notify_services": "Notify (everyone)",
@@ -20,6 +21,7 @@
         },
         "data_description": {
           "slots": "How many cooks can run at once.",
+          "pits": "Optional. Names of your grills and smokers, for example Kamado Joe and Barrel smoker: type a name and press Enter. A cook can then be put in a pit, and the pit's probe, target and controller are chosen once for all the cooks in it, on the pit card.",
           "probes": "Temperature sensors to offer as meat or grill probes. A climate entity is read through its current temperature.",
           "grill_controllers": "Optional. Climate entities from other integrations that are handed the grill target (for example a fan controller). They keep doing their own regulation.",
           "notify_services": "Notify services used when a cook is set to notify everyone, and as the fallback when the person who started a cook has no phone with the Home Assistant app.",
@@ -44,6 +46,7 @@
         "title": "Cook Manager",
         "data": {
           "slots": "Cook slots",
+          "pits": "Pits",
           "probes": "Probes",
           "grill_controllers": "Grill controllers",
           "notify_services": "Notify (everyone)",
@@ -58,6 +61,7 @@
         },
         "data_description": {
           "slots": "How many cooks can run at once.",
+          "pits": "Optional. Names of your grills and smokers, for example Kamado Joe and Barrel smoker: type a name and press Enter. A cook can then be put in a pit, and the pit's probe, target and controller are chosen once for all the cooks in it, on the pit card.",
           "probes": "Temperature sensors to offer as meat or grill probes. A climate entity is read through its current temperature.",
           "grill_controllers": "Optional. Climate entities from other integrations that are handed the grill target (for example a fan controller). They keep doing their own regulation.",
           "notify_services": "Notify services used when a cook is set to notify everyone, and as the fallback when the person who started a cook has no phone with the Home Assistant app.",
@@ -121,6 +125,18 @@
       },
       "ikamand_fan": {
         "name": "Fan"
+      },
+      "pit_status": {
+        "state": {
+          "off": "Off",
+          "heating": "Heating",
+          "ready": "Ready",
+          "low": "Low",
+          "high": "High"
+        }
+      },
+      "pit_temperature": {
+        "name": "Temperature"
       }
     },
     "binary_sensor": {
@@ -146,6 +162,15 @@
       },
       "doneness": {
         "name": "Doneness"
+      },
+      "pit": {
+        "name": "Pit"
+      },
+      "pit_probe": {
+        "name": "Pit probe"
+      },
+      "pit_controller": {
+        "name": "Controller"
       }
     },
     "number": {
@@ -160,6 +185,12 @@
       },
       "ikamand_boost_minutes": {
         "name": "Fire it up duration"
+      },
+      "duration": {
+        "name": "Cook time"
+      },
+      "pit_target": {
+        "name": "Target"
       }
     },
     "button": {
@@ -184,6 +215,9 @@
     "switch": {
       "ikamand_boost": {
         "name": "Fire it up"
+      },
+      "pit_lit": {
+        "name": "Lit"
       }
     }
   },
@@ -231,6 +265,18 @@
         "weight": {
           "name": "Weight",
           "description": "Weight of the meat in kilograms. Stored with the cook record."
+        },
+        "pit": {
+          "name": "Pit",
+          "description": "Name of the pit the cook is in. Its grill probe, grill target and controller are then the pit's."
+        },
+        "minutes": {
+          "name": "Minutes",
+          "description": "Cook by the clock for this many minutes, with or without a meat probe. 0 cooks to the meat target."
+        },
+        "turn_reminder": {
+          "name": "Turn reminder",
+          "description": "For a cook by the clock: remind to turn the meat half-way through."
         }
       }
     },
@@ -273,6 +319,10 @@
         "alerts": {
           "name": "Alerts",
           "description": "List of alerts to send: approaching, target_reached, stage_started, done, grill_ready, grill_band, grill_recovered, probe, stalled. Leave empty to go back to the setup default."
+        },
+        "turn_reminder": {
+          "name": "Turn reminder",
+          "description": "For a cook by the clock: remind to turn the meat half-way through."
         }
       }
     },

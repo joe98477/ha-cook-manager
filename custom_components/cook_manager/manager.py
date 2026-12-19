@@ -50,6 +50,7 @@ from .const import (
     CONF_IKAMAND,
     CONF_LINKS,
     CONF_NOTIFY,
+    CONF_PITS,
     CONF_PRE_ALERT,
     CONF_PROBES,
     CONF_SLOTS,
@@ -61,6 +62,7 @@ from .const import (
     DEFAULT_SLOTS,
     DEFAULT_STALE,
     DEFAULT_TARGET,
+    DOMAIN,
     EVENT_COOK,
     HISTORY_LIMIT,
     IKAMAND_CHANNELS,
@@ -71,13 +73,24 @@ from .const import (
     OPTION_MANUAL,
     OPTION_NONE,
     OPTION_STANDARD,
+    PIT_EMOJI,
     SIGNAL_UPDATE,
     STORAGE_KEY,
     STORAGE_VERSION,
     TICK_SECONDS,
     USER_RECIPE_DIR,
 )
-from .engine import Cook, CookEvent, CookStatus, Recipe, RecipeError, build_stages, parse_recipe
+from .engine import (
+    Cook,
+    CookEvent,
+    CookStatus,
+    PitWatch,
+    Recipe,
+    RecipeError,
+    build_stages,
+    parse_recipe,
+    timed_stages,
+)
 from .engine.cook import EVENT_DONE, EVENT_STAGE, EVENT_STOPPED
 from .ikamand import Ikamand
 
@@ -89,6 +102,7 @@ NOTICE_NEAR_SECONDS = 30 * 60
 _LOGGER = logging.getLogger(__name__)
 
 _TEMP_UNITS = (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT, UnitOfTemperature.KELVIN)
+_CLAIM_SECONDS = 300.0  # a slot taken this recently is not handed to someone else
 _MIN_HISTORY_SECONDS = 300
 _PROBE_NUMBER = re.compile(r"probe_?(\d+)")
 
@@ -107,6 +121,10 @@ class Slot:
     target: float = DEFAULT_TARGET
     grill_target: float = DEFAULT_GRILL_TARGET
     weight_kg: float = 0.0
+    pit: str | None = None  # id of the pit the cook is in; its grill probe, target and controller rule
+    minutes: float = 0.0  # above zero: a cook by the clock, for this many minutes
+    turn: bool | None = None  # turn reminder half-way through a cook by the clock; None = as the recipe has it
+    claimed_at: float | None = None  # when someone took the slot for a cook; None = free for the next one
     # Who gets this cook's alerts: any of starter, all, and person entity ids.
     notify: list[str] = field(default_factory=lambda: [NOTIFY_STARTER])
     alerts: list[str] | None = None  # alert switches for this cook; None = the setup default
@@ -128,11 +146,57 @@ class Slot:
             "target": self.target,
             "grill_target": self.grill_target,
             "weight_kg": self.weight_kg,
+            "pit": self.pit,
+            "minutes": self.minutes,
+            "turn": self.turn,
+            "claimed_at": self.claimed_at,
             "notify": self.notify,
             "alerts": self.alerts,
             "started_by": self.started_by,
             "cook": self.cook.as_dict() if self.cook else None,
         }
+
+
+@dataclass
+class Pit:
+    """One pit: the probe that reads it, what holds its temperature, and its target.
+
+    The cooks in it share all three. `watch` is there while the pit is lit.
+    """
+
+    id: str
+    name: str
+    order: int = 0
+    probe: str | None = None
+    controller: str | None = None
+    target: float = DEFAULT_GRILL_TARGET
+    started_by: str | None = None  # Home Assistant user id of whoever lit it
+    watch: PitWatch | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.watch is not None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "probe": self.probe,
+            "controller": self.controller,
+            "target": self.target,
+            "started_by": self.started_by,
+            "watch": self.watch.as_dict() if self.watch else None,
+        }
+
+
+def parse_pits(names: Any) -> dict[str, str]:
+    """Pit names from the setup options -> {id: name}, in order, without blanks or repeats."""
+    pits: dict[str, str] = {}
+    for name in names or []:
+        name = str(name).strip()
+        pit_id = slugify(name)
+        if name and pit_id and pit_id not in pits:
+            pits[pit_id] = name
+    return pits
 
 
 def parse_ignored(text: str | None) -> list[float]:
@@ -231,6 +295,11 @@ class CookManager:
         self._polling = False
 
         self.slots: list[Slot] = []
+        self.pits: dict[str, Pit] = {
+            pit_id: Pit(id=pit_id, name=name, order=order)
+            for order, (pit_id, name) in enumerate(parse_pits(options.get(CONF_PITS)).items())
+        }
+        self._ambients: set[str] | None = None
         self.recipes: dict[str, Recipe] = {}
         self.history: list[dict[str, Any]] = []
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
@@ -242,9 +311,14 @@ class CookManager:
         await self.async_reload_recipes()
         stored = await self._store.async_load() or {}
         self.history = list(stored.get("history", []))
+        for item in stored.get("pits", []):
+            pit = self.pits.get(item.get("id"))
+            if pit is not None:
+                self._restore_pit(pit, item)
         by_index = {item.get("index"): item for item in stored.get("slots", [])}
         for index in range(1, self.slot_count + 1):
             self.slots.append(self._restore_slot(index, by_index.get(index)))
+        self._forget_removed_pits()
 
         self._links = self._match_links()
         watched = sorted(set(self.probe_entities) | set(self.controller_entities) | set(self.link_entities))
@@ -260,6 +334,10 @@ class CookManager:
                 device = self.ikamand_for(slot.controller)
                 if device is not None and slot.cook is not None and slot.cook.status == CookStatus.COOKING:
                     device.want(slot.grill_target)
+            for pit in self.pits.values():
+                device = self.ikamand_for(pit.controller)
+                if device is not None and pit.active:
+                    device.want(pit.target)
             self._unsubs.append(
                 async_track_time_interval(
                     self.hass, self._async_poll_ikamands, timedelta(seconds=IKAMAND_POLL_SECONDS)
@@ -288,6 +366,10 @@ class CookManager:
         slot.target = float(data.get("target", DEFAULT_TARGET))
         slot.grill_target = float(data.get("grill_target", DEFAULT_GRILL_TARGET))
         slot.weight_kg = float(data.get("weight_kg", 0.0))
+        slot.pit = data.get("pit") if data.get("pit") in self.pits else None
+        slot.minutes = float(data.get("minutes") or 0.0)
+        slot.turn = data.get("turn")
+        slot.claimed_at = data.get("claimed_at")
         stored = data.get("notify") or [NOTIFY_STARTER]
         slot.notify = [stored] if isinstance(stored, str) else list(stored)
         slot.alerts = list(data["alerts"]) if data.get("alerts") is not None else None
@@ -301,8 +383,35 @@ class CookManager:
                 _LOGGER.warning("Cook %s could not be restored: %s", index, err)
         return slot
 
+    def _restore_pit(self, pit: Pit, data: dict[str, Any]) -> None:
+        pit.probe = data.get("probe")
+        pit.controller = data.get("controller")
+        pit.target = float(data.get("target", DEFAULT_GRILL_TARGET))
+        pit.started_by = data.get("started_by")
+        if data.get("watch"):
+            try:
+                pit.watch = PitWatch.from_dict(
+                    data["watch"], display_temp=self._display_temp, display_delta=self._display_delta
+                )
+                pit.watch.name = pit.name
+            except (KeyError, TypeError, ValueError) as err:
+                _LOGGER.warning("The watch on %s could not be restored: %s", pit.name, err)
+
+    def _forget_removed_pits(self) -> None:
+        """Take the devices of pits that are no longer in the setup options out of the registry."""
+        registry = dr.async_get(self.hass)
+        prefix = f"{self.entry.entry_id}_pit_"
+        for device in dr.async_entries_for_config_entry(registry, self.entry.entry_id):
+            for domain, identifier in device.identifiers:
+                if domain == DOMAIN and identifier.startswith(prefix) and identifier[len(prefix) :] not in self.pits:
+                    registry.async_remove_device(device.id)
+
     def _data_to_save(self) -> dict[str, Any]:
-        return {"slots": [slot.as_dict() for slot in self.slots], "history": self.history}
+        return {
+            "slots": [slot.as_dict() for slot in self.slots],
+            "pits": [pit.as_dict() for pit in self.pits.values()],
+            "history": self.history,
+        }
 
     def _schedule_save(self) -> None:
         self._store.async_delay_save(self._data_to_save, 30)
@@ -521,12 +630,43 @@ class CookManager:
     def online_probes(self) -> list[str]:
         return [entity_id for entity_id in self.probe_sources if self.reading(entity_id) is not None]
 
-    def probe_options(self, current: str | None) -> list[str]:
-        """Choices for a probe select: None, every probe with a reading, and the current one."""
+    def probe_users(self, *, slot: Slot | None = None, pit: Pit | None = None) -> dict[str, str]:
+        """Probes in use -> by what: the meat probe of a running cook, the probe of a lit pit.
+
+        `slot` and `pit` are left out: what they use themselves is theirs to choose again.
+        """
+        users: dict[str, str] = {}
+        for other in self.slots:
+            if other is not slot and other.probe and other.cook is not None and other.cook.active:
+                users[other.probe] = other.cook.name
+        for other_pit in self.pits.values():
+            if other_pit is not pit and other_pit.probe and other_pit.active:
+                users.setdefault(other_pit.probe, other_pit.name)
+        return users
+
+    def probe_options(
+        self, current: str | None, *, slot: Slot | None = None, pit: Pit | None = None, meat: bool = False
+    ) -> list[str]:
+        """Choices for a probe select: None, every free probe with a reading, and the current one.
+
+        A meat probe that a running cook is using is not offered to another cook or as a grill
+        probe. For a meat probe the probe of a lit pit is left out too, and so are the ambient
+        sensors of wireless probes, which read the air and not the meat.
+        """
         labels = self.probe_labels()
+        users = self.probe_users(slot=slot, pit=pit)
+        if not meat:
+            meat_probes = {
+                other.probe for other in self.slots if other.cook is not None and other.cook.active
+            }
+            users = {entity_id: by for entity_id, by in users.items() if entity_id in meat_probes}
         options = [OPTION_NONE]
         for entity_id in self.probe_sources:
-            if entity_id == current or self.reading(entity_id) is not None:
+            if entity_id == current:
+                options.append(labels[entity_id])
+            elif entity_id in users or (meat and self._is_ambient(entity_id)):
+                continue
+            elif self.reading(entity_id) is not None:
                 options.append(labels[entity_id])
         if current and current not in labels:
             options.append(current)
@@ -576,7 +716,10 @@ class CookManager:
 
     def _is_ambient(self, entity_id: str | None) -> bool:
         """True for a sensor that is some probe's ambient sensor."""
-        return bool(entity_id) and any(self.ambient_for(probe) == entity_id for probe in self.probe_entities)
+        if self._ambients is None:
+            found = {self.ambient_for(probe) for probe in self.probe_entities}
+            self._ambients = {ambient for ambient in found if ambient}
+        return bool(entity_id) and entity_id in self._ambients
 
     def meat_ambient(self, slot: Slot) -> str | None:
         """The meat probe's own ambient sensor, when the slot's grill probe is another one.
@@ -598,19 +741,30 @@ class CookManager:
         # A wireless probe brings its own ambient sensor: use it as the grill probe, unless
         # the slot has a grill probe of another kind chosen already.
         ambient = self.ambient_for(entity_id)
-        if ambient and (slot.grill_probe is None or self._is_ambient(slot.grill_probe)):
+        pit = self.pit_of(slot)
+        if pit is not None and pit.probe:
+            pass  # the pit's own probe reads the grill; the ambient is read beside it
+        elif ambient and (slot.grill_probe is None or self._is_ambient(slot.grill_probe)):
             slot.grill_probe = ambient
             self._sync_grill_target(slot)
         self._sync_follows(slot)
         self._changed()
 
     def set_grill_probe(self, slot: Slot, entity_id: str | None) -> None:
+        pit = self.pit_of(slot)
+        if pit is not None:
+            self.set_pit_probe(pit, entity_id)
+            return
         slot.grill_probe = entity_id
         self._sync_grill_target(slot)
         self._sync_follows(slot)
         self._changed()
 
     async def async_set_controller(self, slot: Slot, entity_id: str | None) -> None:
+        pit = self.pit_of(slot)
+        if pit is not None:
+            await self.async_set_pit_controller(pit, entity_id)
+            return
         slot.controller = entity_id
         self._sync_grill_target(slot)
         if entity_id and slot.cook is not None and slot.cook.active:
@@ -629,9 +783,23 @@ class CookManager:
                 slot.target = target
             grill = recipe.stages[0].grill_temp if recipe.stages else None
             grill = grill if grill is not None else recipe.grill_temp
-            if grill is not None:
+            pit = self.pit_of(slot)
+            if grill is not None and pit is None:
                 slot.grill_target = grill
+            elif grill is not None and not pit.active and not self._pit_claims(pit, but=slot):
+                # In a pit the target is the pit's. The recipe sets it while the pit is not
+                # lit and no other cook is waiting in it; a lit pit stays as it was set.
+                pit.target = grill
+                self._follow_pit(slot)
         self._changed()
+
+    def recipe_grill(self, slot: Slot) -> float | None:
+        """The grill temperature the slot's recipe starts at, if it names one."""
+        recipe = self.recipes.get(slot.recipe_id) if slot.recipe_id else None
+        if recipe is None:
+            return None
+        grill = recipe.stages[0].grill_temp if recipe.stages else None
+        return grill if grill is not None else recipe.grill_temp
 
     def set_doneness(self, slot: Slot, doneness_id: str | None) -> None:
         recipe = self.recipes.get(slot.recipe_id) if slot.recipe_id else None
@@ -644,9 +812,19 @@ class CookManager:
         self._changed()
 
     def configure_slot(
-        self, slot: Slot, *, notify: list[str] | None = None, alerts: list[str] | None = None, reset_alerts: bool = False
+        self,
+        slot: Slot,
+        *,
+        notify: list[str] | None = None,
+        alerts: list[str] | None = None,
+        reset_alerts: bool = False,
+        turn: bool | None = None,
     ) -> None:
         """Settings of a cook slot that are not entities: who gets its alerts, and which alerts."""
+        if turn is not None:
+            slot.turn = turn
+            if slot.cook is not None and slot.cook.active and slot.cook.timed:
+                slot.cook.turn_at = 0.5 if turn else None
         if notify is not None:
             slot.notify = list(dict.fromkeys(notify)) or [NOTIFY_STARTER]
         if reset_alerts:
@@ -664,6 +842,20 @@ class CookManager:
             slot.cook.weight_kg = weight_kg or None
         self._changed()
 
+    def set_minutes(self, slot: Slot, minutes: float) -> None:
+        """Minutes for a cook by the clock; 0 cooks to a temperature. A running cook follows."""
+        slot.minutes = max(float(minutes), 0.0)
+        if slot.minutes > 0 and slot.cook is not None and slot.cook.active and slot.cook.timed:
+            slot.cook.set_minutes(slot.minutes)
+        self._changed()
+
+    def turn_wanted(self, slot: Slot) -> bool:
+        """Whether a cook by the clock in this slot reminds to turn the meat half-way."""
+        if slot.turn is not None:
+            return slot.turn
+        recipe = self.recipes.get(slot.recipe_id) if slot.recipe_id else None
+        return bool(recipe and recipe.turn_at)
+
     def set_target(self, slot: Slot, target: float) -> None:
         slot.target = target
         if slot.cook is not None and slot.cook.active:
@@ -671,6 +863,10 @@ class CookManager:
         self._changed()
 
     async def async_set_grill_target(self, slot: Slot, grill_target: float) -> None:
+        pit = self.pit_of(slot)
+        if pit is not None:
+            await self.async_set_pit_target(pit, grill_target)
+            return
         slot.grill_target = grill_target
         self._sync_grill_target(slot)
         if slot.controller and slot.cook is not None and slot.cook.active:
@@ -708,14 +904,225 @@ class CookManager:
         self._schedule_save()
         self._notify_entities()
 
+    # ----- pits -----------------------------------------------------------
+
+    def pit(self, value: str) -> Pit:
+        """A pit by its id or its name."""
+        pit = self.pits.get(value) or self.pits.get(slugify(value))
+        if pit is None:
+            raise HomeAssistantError(f"There is no pit '{value}'")
+        return pit
+
+    def pit_of(self, slot: Slot) -> Pit | None:
+        return self.pits.get(slot.pit) if slot.pit else None
+
+    def pit_slots(self, pit: Pit, *, cooking: bool = False) -> list[Slot]:
+        """The slots in a pit; with `cooking`, only those whose meat is on the grill."""
+        return [
+            slot
+            for slot in self.slots
+            if slot.pit == pit.id
+            and (not cooking or (slot.cook is not None and slot.cook.status == CookStatus.COOKING))
+        ]
+
+    def pit_labels(self) -> dict[str, str]:
+        return {pit.id: pit.name for pit in self.pits.values()}
+
+    def _pit_claims(self, pit: Pit, *, but: Slot | None = None) -> list[Slot]:
+        """Slots in the pit that someone has taken for a cook, running or not."""
+        return [
+            slot
+            for slot in self.pit_slots(pit)
+            if slot is not but and (slot.claimed_at is not None or (slot.cook is not None and slot.cook.active))
+        ]
+
+    def _follow_pit(self, slot: Slot) -> None:
+        """A slot in a pit takes the pit's grill probe, target and controller."""
+        pit = self.pit_of(slot)
+        cook = slot.cook if slot.cook is not None and slot.cook.active else None
+        if pit is None:
+            if cook is not None:
+                cook.quiet_grill = False
+            return
+        slot.controller = pit.controller
+        slot.grill_target = pit.target
+        if pit.probe:
+            slot.grill_probe = pit.probe
+        self._sync_grill_target(slot)
+        self._sync_follows(slot)
+        if cook is not None:
+            # The pit sends the grill alerts, once for all its cooks.
+            cook.quiet_grill = pit.active and pit.probe is not None
+
+    async def async_set_pit(self, slot: Slot, pit_id: str | None) -> None:
+        """Put a slot in a pit, or take it out of one.
+
+        Taken out of every pit it keeps the grill probe, target and controller it had there.
+        Moved to another pit it takes that pit's, and does not go on reading the pit it left.
+        """
+        left = self.pit_of(slot)
+        slot.pit = pit_id if pit_id in self.pits else None
+        pit = self.pit_of(slot)
+        if pit is not None and left is not None and left is not pit and left.probe and slot.grill_probe == left.probe:
+            slot.grill_probe = self.ambient_for(slot.probe)
+        if pit is not None and slot.cook is not None and slot.cook.status == CookStatus.COOKING:
+            await self.async_light_pit(pit, slot.started_by)
+        self._follow_pit(slot)
+        self._changed()
+
+    def set_pit_probe(self, pit: Pit, entity_id: str | None) -> None:
+        old, pit.probe = pit.probe, entity_id
+        for slot in self.pit_slots(pit):
+            if entity_id is None and slot.grill_probe == old:
+                # No pit probe: a wireless meat probe goes back to its own ambient sensor.
+                slot.grill_probe = self.ambient_for(slot.probe)
+            self._follow_pit(slot)
+        self._changed()
+
+    async def async_set_pit_controller(self, pit: Pit, entity_id: str | None) -> None:
+        old, pit.controller = pit.controller, entity_id
+        for slot in self.pit_slots(pit):
+            self._follow_pit(slot)
+        if pit.active and old != entity_id:
+            await self._async_stop_source(old, but=pit)
+            if entity_id:
+                await self._async_set_source_temp(entity_id, pit.target)
+        self._changed()
+
+    async def async_set_pit_target(self, pit: Pit, target: float) -> None:
+        pit.target = target
+        if pit.watch is not None:
+            pit.watch.set_target(target, time.time())
+        for slot in self.pit_slots(pit):
+            self._follow_pit(slot)
+        if pit.active and pit.controller:
+            await self._async_set_source_temp(pit.controller, target)
+        self._changed()
+
+    async def async_light_pit(self, pit: Pit, user_id: str | None = None) -> None:
+        """Start watching a pit: its controller is handed the target and its alerts are sent."""
+        if pit.active:
+            return
+        pit.started_by = user_id
+        pit.watch = PitWatch(
+            name=pit.name,
+            target=pit.target,
+            tolerance=self.grill_tolerance,
+            display_temp=self._display_temp,
+            display_delta=self._display_delta,
+        )
+        pit.watch.start(time.time())
+        for slot in self.pit_slots(pit):
+            self._follow_pit(slot)
+        if pit.controller:
+            await self._async_set_source_temp(pit.controller, pit.target)
+        self._fire_pit(pit, "pit_lit", f"{pit.name}: lit")
+        self._changed()
+
+    async def async_stop_pit(self, pit: Pit, *, force: bool = False) -> None:
+        """Stop watching a pit and let its controller go. Not while meat is cooking in it."""
+        if not pit.active:
+            return
+        if not force and self.pit_slots(pit, cooking=True):
+            raise HomeAssistantError(f"A cook is still on in {pit.name}. Stop it first.")
+        await self._async_clear_pit_notification(pit)
+        pit.watch = None
+        for slot in self.pit_slots(pit):
+            self._follow_pit(slot)
+        await self._async_stop_source(pit.controller, but=pit)
+        self._fire_pit(pit, "pit_out", f"{pit.name}: no longer watched")
+        self._changed()
+
+    def _fire_pit(self, pit: Pit, event_type: str, message: str, data: dict[str, Any] | None = None) -> None:
+        self.hass.bus.async_fire(
+            EVENT_COOK,
+            {"slot": None, "pit": pit.id, "name": pit.name, "type": event_type, "message": message, **(data or {})},
+        )
+
+    async def _async_handle_pit_events(self, pit: Pit, events: list[CookEvent]) -> None:
+        for event in events:
+            self._fire_pit(pit, event.type, event.message, event.data)
+            if event.notify and any(event.type in ALERT_GROUPS[key] for key in self.default_alerts):
+                await self._async_notify_pit(pit, event)
+
+    def _blank(self, slot: Slot) -> None:
+        """Clear a slot of what the last cook left in it."""
+        fresh = Slot(index=slot.index)
+        for key in (
+            "name", "probe", "grill_probe", "controller", "recipe_id", "doneness_id", "target", "grill_target",
+            "weight_kg", "pit", "minutes", "turn", "claimed_at", "notify", "alerts", "started_by", "cook", "notice",
+        ):  # fmt: skip
+            setattr(slot, key, getattr(fresh, key))
+
+    def _free_slot(self) -> Slot | None:
+        """The slot for the next cook.
+
+        One nobody holds, the longest unused first: a slot is held from "Add a cook" until its
+        cook is stopped. Failing that one that was taken and never started (not in the last few
+        minutes, when someone may still be setting it up); failing that the cook that finished
+        longest ago.
+        """
+        now = time.time()
+
+        def idle(slot: Slot) -> bool:
+            return slot.cook is None or slot.cook.status == CookStatus.IDLE
+
+        def last_used(slot: Slot) -> float:
+            finished = slot.cook.finished_at if slot.cook is not None else None
+            return max(slot.claimed_at or 0.0, finished or 0.0)
+
+        free = [slot for slot in self.slots if idle(slot) and slot.claimed_at is None]
+        if free:
+            return min(free, key=last_used)
+        stale = [slot for slot in self.slots if idle(slot) and now - last_used(slot) > _CLAIM_SECONDS]
+        if stale:
+            return min(stale, key=last_used)
+        done = [slot for slot in self.slots if slot.cook is not None and slot.cook.status == CookStatus.DONE]
+        return min(done, key=last_used) if done else None
+
+    async def async_new_cook(self, pit_id: str | None = None) -> Slot:
+        """A slot for a new cook, cleared of what the last one left in it, in the pit asked for."""
+        if pit_id is not None and pit_id not in self.pits:
+            raise HomeAssistantError(f"There is no pit '{pit_id}'")
+        slot = self._free_slot()
+        if slot is None:
+            raise HomeAssistantError(
+                f"All {len(self.slots)} cook slots are in use. Finish one, or raise Cook slots in the setup options."
+            )
+        await self.async_stop(slot)  # a finished cook leaves: its alert goes with it
+        self._blank(slot)
+        slot.pit = pit_id
+        slot.claimed_at = time.time()
+        self._follow_pit(slot)
+        self._changed()
+        return slot
+
+    async def async_release(self, slot: Slot) -> None:
+        """Give a slot back: the cook in it is over and its settings are not wanted again."""
+        if slot.cook is not None and slot.cook.active:
+            raise HomeAssistantError(f"{slot.cook.name} is still cooking. Stop it first.")
+        await self.async_stop(slot)
+        self._blank(slot)
+        self._changed()
+
     # ----- cook commands --------------------------------------------------
 
     async def async_start(self, slot: Slot, user_id: str | None = None) -> None:
         if slot.cook is not None and slot.cook.active:
             await self.async_stop(slot)
         slot.started_by = user_id
+        slot.claimed_at = slot.claimed_at or time.time()
         recipe = self.recipes.get(slot.recipe_id) if slot.recipe_id else None
-        stages = build_stages(recipe)
+        pit = self.pit_of(slot)
+        if pit is not None:
+            await self.async_light_pit(pit, user_id)
+            self._follow_pit(slot)
+        timed = slot.minutes > 0
+        stages = timed_stages(slot.minutes, recipe) if timed else build_stages(recipe)
+        if timed:
+            turn_at = 0.5 if self.turn_wanted(slot) else None
+        else:
+            turn_at = recipe.turn_at / 100 if recipe and recipe.turn_at else None
         watch_grill = bool(slot.grill_probe or slot.controller)
         cook = Cook(
             name=slot.name or (recipe.name if recipe else f"Cook {slot.index}"),
@@ -729,7 +1136,9 @@ class CookManager:
             expects_meat=slot.probe is not None,
             grill_follows_meat=bool(slot.grill_probe) and slot.grill_probe == self.ambient_for(slot.probe),
             has_ambient=self.meat_ambient(slot) is not None,
-            turn_at=recipe.turn_at / 100 if recipe and recipe.turn_at else None,
+            turn_at=turn_at,
+            timed=timed,
+            quiet_grill=pit is not None and pit.probe is not None,
             weight_kg=slot.weight_kg or None,
             pre_alert=self.pre_alert,
             grill_tolerance=self.grill_tolerance,
@@ -792,6 +1201,13 @@ class CookManager:
             if events:
                 await self._async_handle_events(slot, events)
             await self._async_refresh_notification(slot, now)
+        for pit in self.pits.values():
+            if pit.watch is None:
+                continue
+            any_active = True
+            events = pit.watch.update(now, self.reading(pit.probe), self.controller_reading(pit.controller))
+            if events:
+                await self._async_handle_pit_events(pit, events)
         if any_active:
             self._schedule_save()
         self._notify_entities()
@@ -811,7 +1227,18 @@ class CookManager:
                     **event.data,
                 },
             )
-            if event.type == EVENT_STAGE and event.data.get("grill_temp") is not None:
+            pit = self.pit_of(slot)
+            if pit is not None and event.type == EVENT_STAGE and not event.data.get("rest"):
+                await self.async_light_pit(pit, slot.started_by)  # cooking again after a rest
+                self._follow_pit(slot)
+            if pit is not None and event.type == EVENT_STAGE and event.data.get("grill_temp") is not None:
+                # One pit, one temperature. A recipe stage moves it only while this is the
+                # one cook in the pit; beside other cooks the pit stays as it was set.
+                others = [other for other in self.pit_slots(pit, cooking=True) if other is not slot]
+                if not others:
+                    await self.async_set_pit_target(pit, float(event.data["grill_temp"]))
+                self._follow_pit(slot)
+            elif event.type == EVENT_STAGE and event.data.get("grill_temp") is not None:
                 slot.grill_target = float(event.data["grill_temp"])
                 if slot.controller:
                     await self._async_set_controller_temp(slot, slot.grill_target)
@@ -831,6 +1258,10 @@ class CookManager:
                 await self._async_record_cook(slot, cook)
             if event.type == EVENT_STOPPED:
                 await self._async_clear_notification(slot)
+                # The slot is free for the next cook, which may be someone else's: its alerts
+                # go to whoever starts it. What was set up stays, for cooking the same again.
+                slot.notify = [NOTIFY_STARTER]
+                slot.claimed_at = None
             elif event.notify and any(
                 event.type in ALERT_GROUPS[key] for key in self.slot_alerts(slot)
             ):
@@ -853,6 +1284,8 @@ class CookManager:
                 ("grill_controller", slot.controller),
             )
         }
+        pit = self.pit_of(slot)
+        record["pit"] = pit.name if pit else None
         if slot.controller:
             built_in = self.ikamand_for(slot.controller) is not None
             record["controller"] = {
@@ -870,7 +1303,7 @@ class CookManager:
             filename = None
         # A cook brought back from done and finished again replaces its earlier entry.
         self.history = [item for item in self.history if item.get("started_at") != cook.started_at]
-        self.history.insert(0, {**cook.summary(), "file": filename})
+        self.history.insert(0, {**cook.summary(), "pit": pit.name if pit else None, "file": filename})
         del self.history[HISTORY_LIMIT:]
 
     def history_list(self) -> list[dict[str, Any]]:
@@ -1020,37 +1453,87 @@ class CookManager:
         message = message[:1].upper() + message[1:]
         urgent = event.type in URGENT_EVENTS
         icon, emoji = self._notify_style(cook)
+        pit = self.pit_of(slot)
         now = time.time()
         if status is None:
             slot.notice = {"event": event, "at": now, "sent": None, "sent_at": now}
         elif slot.notice is not None:
             at = dt_util.as_local(dt_util.utc_from_timestamp(slot.notice["at"]))
-            message = f"{status}\n{message} ({at.strftime('%-I:%M %p').lower()})"
+            message = f"{status}\n{message} ({at.strftime('%I:%M %p').lstrip('0').lower()})"
             slot.notice.update(sent=status, sent_at=now)
         for service in self.recipients(slot):
             payload: dict[str, Any] = {"title": name, "message": message}
             if status is not None and not service.startswith("mobile_app_"):
                 continue
             if service.startswith("mobile_app_"):
-                payload["title"] = f"{emoji} {name}"
-                data: dict[str, Any] = {
-                    "notification_icon": icon,
-                    "color": NOTIFY_COLOR,
-                    "tag": f"cook_manager_{slot.index}",
-                    "group": "cook_manager",
-                    "channel": "Cook alerts" if urgent else "Cook updates",
-                    "importance": "high" if urgent else "default",
-                    "push": {"interruption-level": "time-sensitive" if urgent else "active"},
-                }
+                payload["title"] = f"{emoji} {name}" + (f" · {pit.name}" if pit else "")
+                data = self._phone_data(f"cook_manager_{slot.index}", icon, urgent and status is None)
                 if status is not None:
                     # An update of what is already showing: no sound, no screen waking.
-                    data.update({"alert_once": True, "push": {"interruption-level": "passive"}})
-                elif urgent:
-                    data.update({"ttl": 0, "priority": "high"})
-                if self.notify_url:
-                    data.update({"clickAction": self.notify_url, "url": self.notify_url})
+                    data.update(
+                        {
+                            "channel": "Cook alerts" if urgent else "Cook updates",
+                            "importance": "high" if urgent else "default",
+                            "alert_once": True,
+                            "push": {"interruption-level": "passive"},
+                        }
+                    )
                 payload["data"] = data
             await self._async_send(service, payload)
+
+    def _phone_data(self, tag: str, icon: str, urgent: bool) -> dict[str, Any]:
+        """What a phone with the Home Assistant app is sent besides the title and the message."""
+        data: dict[str, Any] = {
+            "notification_icon": icon,
+            "color": NOTIFY_COLOR,
+            "tag": tag,
+            "group": "cook_manager",
+            "channel": "Cook alerts" if urgent else "Cook updates",
+            "importance": "high" if urgent else "default",
+            "push": {"interruption-level": "time-sensitive" if urgent else "active"},
+        }
+        if urgent:
+            data.update({"ttl": 0, "priority": "high"})
+        if self.notify_url:
+            data.update({"clickAction": self.notify_url, "url": self.notify_url})
+        return data
+
+    def pit_recipients(self, pit: Pit, *, ended: bool = False) -> list[str]:
+        """Notify service names for a pit's alerts: whoever lit it and everyone cooking in it.
+
+        With `ended`, also those whose cook in it is over: for taking the alert off their phones.
+        """
+        services: list[str] = []
+        person = self._person_for_user(pit.started_by)
+        found = self._person_services(person) if person else []
+        for slot in self.pit_slots(pit):
+            if slot.cook is not None and (ended or slot.cook.active):
+                found = [*found, *self.recipients(slot)]
+        services.extend(name for name in found if name not in services)
+        if services:
+            return services
+        everyone = [s.split(".", 1)[1] if s.startswith("notify.") else s for s in self.notify_services]
+        return [name for name in everyone if self.hass.services.has_service("notify", name)]
+
+    async def _async_notify_pit(self, pit: Pit, event: CookEvent) -> None:
+        """One alert for the pit, to everyone with a cook in it, in place of one for each cook."""
+        message = event.message
+        if message.startswith(f"{pit.name}: "):
+            message = message[len(pit.name) + 2 :]
+        message = message[:1].upper() + message[1:]
+        for service in self.pit_recipients(pit):
+            payload: dict[str, Any] = {"title": pit.name, "message": message}
+            if service.startswith("mobile_app_"):
+                payload["title"] = f"{PIT_EMOJI} {pit.name}"
+                payload["data"] = self._phone_data(f"cook_manager_pit_{pit.id}", DEFAULT_STYLE[0], False)
+            await self._async_send(service, payload)
+
+    async def _async_clear_pit_notification(self, pit: Pit) -> None:
+        for service in self.pit_recipients(pit, ended=True):
+            if service.startswith("mobile_app_"):
+                await self._async_send(
+                    service, {"message": "clear_notification", "data": {"tag": f"cook_manager_pit_{pit.id}"}}
+                )
 
     async def _async_refresh_notification(self, slot: Slot, now: float) -> None:
         """Keep the cook's notification up to date: the latest alert with the readings as they are now.
@@ -1089,9 +1572,11 @@ class CookManager:
 
     async def _async_set_controller_temp(self, slot: Slot, celsius: float) -> None:
         """Hand the grill target to the controller. The controller does its own regulation."""
-        if not slot.controller:
-            return
-        device = self.ikamand_for(slot.controller)
+        if slot.controller:
+            await self._async_set_source_temp(slot.controller, celsius)
+
+    async def _async_set_source_temp(self, source: str, celsius: float) -> None:
+        device = self.ikamand_for(source)
         if device is not None:
             await device.async_set_target(celsius)
             return
@@ -1100,29 +1585,46 @@ class CookManager:
             await self.hass.services.async_call(
                 "climate",
                 "set_temperature",
-                {"entity_id": slot.controller, "temperature": value},
+                {"entity_id": source, "temperature": value},
                 blocking=False,
             )
         except HomeAssistantError as err:
-            _LOGGER.warning("Could not set %s to %s: %s", slot.controller, value, err)
+            _LOGGER.warning("Could not set %s to %s: %s", source, value, err)
 
-    async def _async_release_controller(self, slot: Slot) -> None:
-        """The meat is off: stop a built-in controller unless another cook still needs it.
+    async def _async_stop_source(
+        self, source: str | None, *, but: Pit | None = None, but_slot: Slot | None = None
+    ) -> None:
+        """Stop a built-in controller unless a cook or a lit pit other than these still needs it.
 
         Controllers that are climate entities are left alone; they belong to another integration.
         """
-        device = self.ikamand_for(slot.controller)
+        device = self.ikamand_for(source)
         if device is None or device.wanted_target is None:
             return
         for other in self.slots:
             if (
-                other is not slot
-                and other.controller == slot.controller
+                other is not but_slot
+                and (but is None or other.pit != but.id)
+                and other.controller == source
                 and other.cook is not None
                 and other.cook.status == CookStatus.COOKING
             ):
                 return
+        if any(pit is not but and pit.active and pit.controller == source for pit in self.pits.values()):
+            return
         await device.async_stop()
+
+    async def _async_release_controller(self, slot: Slot) -> None:
+        """The meat is off: let the controller go unless another cook still needs it.
+
+        In a pit, the pit goes with its last cook: it is no longer watched and its controller
+        is let go. Lighting it again, or starting another cook in it, brings it back.
+        """
+        pit = self.pit_of(slot)
+        if pit is None:
+            await self._async_stop_source(slot.controller, but_slot=slot)
+        elif pit.active and not [other for other in self.pit_slots(pit, cooking=True) if other is not slot]:
+            await self.async_stop_pit(pit, force=True)
 
     # ----- summaries for the hub entities ---------------------------------
 

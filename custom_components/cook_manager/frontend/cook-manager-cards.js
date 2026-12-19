@@ -1,5 +1,6 @@
 /* Cook Manager dashboard cards.
  *
+ *   type: custom:cook-manager-pit-card       (every pit and its cooks; or pit: Kamado Joe)
  *   type: custom:cook-manager-cook-card      slot: 1
  *   type: custom:cook-manager-ikamand-card
  *   type: custom:cook-manager-summary-card   navigation_path: /lovelace/bbq
@@ -27,6 +28,8 @@ const SLOT_DEFAULTS = (n) => ({
   grill_target: `number.cook_${n}_grill_target`,
   weight: `number.cook_${n}_weight`,
   name: `text.cook_${n}_name`,
+  pit: `select.cook_${n}_pit`,
+  duration: `number.cook_${n}_cook_time`,
   start: `button.cook_${n}_start`,
   stop: `button.cook_${n}_stop`,
   next_stage: `button.cook_${n}_next_stage`,
@@ -59,6 +62,50 @@ function deviceEntities(hass, match, defaults) {
   return found;
 }
 
+const MAX_SLOTS = 8;
+const PIT_KEYS = ["pit_status", "pit_temperature", "pit_probe", "pit_controller", "pit_target", "pit_lit"];
+
+/* The cook slots and the pits, found once for each change of the entity registry. */
+const found = { entities: null, devices: null, slots: [], pits: [] };
+function registry(hass) {
+  if (found.entities === hass.entities && found.devices === hass.devices && found.entities) return found;
+  found.entities = hass.entities;
+  found.devices = hass.devices;
+  found.slots = [];
+  for (let n = 1; n <= MAX_SLOTS; n += 1) {
+    found.slots.push({ n, ids: deviceEntities(hass, (id) => id.endsWith(`_slot${n}`), SLOT_DEFAULTS(n)) });
+  }
+  found.pits = [];
+  for (const device of Object.values(hass.devices || {})) {
+    const pair = (device.identifiers || []).find((item) => item[0] === DOMAIN && /_pit_.+$/.test(String(item[1])));
+    if (!pair) continue;
+    const ids = {};
+    for (const entry of Object.values(hass.entities || {})) {
+      if (entry.device_id === device.id && PIT_KEYS.includes(entry.translation_key)) ids[entry.translation_key] = entry.entity_id;
+    }
+    if (ids.pit_status) found.pits.push({ id: String(pair[1]).replace(/^.*?_pit_/, ""), ids });
+  }
+  return found;
+}
+
+/* The pits in the order of the setup options, each with the state of its main entity. */
+function pitList(hass) {
+  return registry(hass)
+    .pits.map((pit) => ({ ...pit, status: hass.states[pit.ids.pit_status] }))
+    .filter((pit) => pit.status && pit.status.state !== "unavailable")
+    .map((pit) => ({ ...pit, id: pit.status.attributes.pit || pit.id, name: pit.status.attributes.pit_name || pit.id }))
+    .sort((a, b) => (a.status.attributes.order ?? 0) - (b.status.attributes.order ?? 0));
+}
+
+/* The slots that exist, each with the state of its main entity. */
+function slotList(hass) {
+  return registry(hass)
+    .slots.map((slot) => ({ ...slot, status: hass.states[slot.ids.status] }))
+    .filter((slot) => slot.status && slot.status.state !== "unavailable");
+}
+
+const RUNNING = ["cooking", "resting", "done"];
+
 /* Alert switches on the settings page, by section: key -> label. */
 const ALERT_SECTIONS = [
   ["Meat alerts", {
@@ -89,6 +136,7 @@ const duration = (minutes) => {
   const m = Math.max(0, Math.round(minutes));
   return m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")}` : `${m} min`;
 };
+const initial = (name) => (name ? String(name).trim().slice(0, 1).toUpperCase() : "");
 const clock = (iso) => {
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? "" : date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -262,6 +310,30 @@ const STYLE = `
   .event { display: flex; gap: 12px; font-size: 13.5px; padding: 5px 2px; }
   .event + .event { border-top: 1px solid var(--cm-line); }
   .event span:first-child { flex: none; width: 68px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
+
+  .big small { font-size: 18px; font-weight: 600; letter-spacing: 0; margin-left: 4px; color: var(--secondary-text-color); }
+  .banner button { margin-left: auto; flex: none; border: 0; border-radius: 999px; padding: 5px 12px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; background: var(--cm-line); color: var(--primary-text-color); }
+  .seg { display: flex; gap: 8px; margin-top: 8px; }
+  .seg .check { flex: 1; }
+  ha-card.embedded { padding: 2px 0 6px; box-shadow: none; border: 0; background: none; overflow: visible; }
+  ha-card.embedded .dial { width: min(190px, 56%); }
+  ha-card.embedded .big { font-size: 46px; }
+  .stack { display: flex; flex-direction: column; gap: 12px; }
+  .filter { display: flex; gap: 6px; justify-content: flex-end; }
+  .chipbtn { border: 0; font: inherit; font-size: 13px; padding: 6px 14px; border-radius: 999px; background: var(--cm-soft); color: var(--secondary-text-color); cursor: pointer; }
+  .chipbtn.on { background: color-mix(in srgb, var(--cm-heat-1) 26%, transparent); color: var(--primary-text-color); font-weight: 600; }
+  .rows { margin-top: 8px; border-top: 1px solid var(--cm-line); }
+  .rows .row { cursor: pointer; border-top: 0; }
+  .rows .row + .row, .rows .detail + .row { border-top: 1px solid var(--cm-line); }
+  .rows .row .chev { flex: none; color: var(--secondary-text-color); --mdc-icon-size: 20px; margin-left: -6px; }
+  .detail { border-top: 1px dashed var(--cm-line); padding: 4px 0 8px; }
+  .who { display: inline-flex; align-items: center; justify-content: center; width: 19px; height: 19px; border-radius: 50%; background: var(--cm-line); color: var(--primary-text-color); font-size: 11px; font-weight: 700; margin-left: 6px; vertical-align: 1px; }
+  .row .temp .t small { font-size: 12px; font-weight: 500; color: var(--secondary-text-color); margin-left: 2px; }
+  .pitline { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--secondary-text-color); padding: 8px 0 0; }
+  .pitline b { font-weight: 600; letter-spacing: 0; text-transform: none; font-size: 12.5px; }
+  .pitline b.bad { color: var(--error-color); }
+  .row + .pitline { border-top: 1px solid var(--cm-line); }
+  .btn.slim { flex: none; padding-left: 16px; padding-right: 16px; }
 `;
 
 class CookManagerBase extends HTMLElement {
@@ -309,7 +381,53 @@ class CookManagerBase extends HTMLElement {
     const signature = this._collect();
     if (!force && signature === this._signature) return;
     this._signature = signature;
-    this.shadowRoot.innerHTML = `<style>${STYLE}</style><ha-card>${this._render()}</ha-card>`;
+    this.shadowRoot.innerHTML = `<style>${STYLE}</style>${this._wrap(this._render())}`;
+  }
+
+  _wrap(html) {
+    return `<ha-card${this._config.embedded ? ' class="embedded"' : ""}>${html}</ha-card>`;
+  }
+
+  /* One line for a cook: a small dial, its name and whose it is, where it stands, the figure that matters. */
+  _cookRow({ n, ids, status }, extra) {
+    const a = status.attributes;
+    const state = status.state;
+    const meat = num(this._state(ids.temperature)?.state);
+    const remaining = num(this._state(ids.time_remaining)?.state);
+    const finish = this._state(ids.finish_time)?.state;
+    const progress = num(this._state(ids.progress)?.state);
+    const pull = this._temp(num(a.pull_temperature));
+    const { attrs = "", after = "", quietGrill = false } = extra || {};
+    const mine = !a.started_by_user || a.started_by_user === this._hass.user?.id;
+    const who = a.started_by && !mine ? `<span class="who" title="${esc(a.started_by)}">${esc(initial(a.started_by))}</span>` : "";
+    if (!RUNNING.includes(state)) {
+      const name = a.cook_name || (a.recipe && a.recipe !== "Manual" ? a.recipe : "New cook");
+      return `<div class="row" ${attrs}>${dial(0, '<ha-icon icon="mdi:plus"></ha-icon>', "off")}
+        <div class="mid"><div class="name">${esc(name)}</div><div class="what">Not started · tap to set up</div></div>${after}</div>`;
+    }
+    let what = "Cooking";
+    let tone = "";
+    const about = clock(finish) && remaining !== null ? ` · about ${clock(finish)}` : "";
+    if (state === "done") [what, tone] = ["Ready", "good"];
+    else if (a.probe_lost) [what, tone] = ["No reading from the probe", "bad"];
+    else if (state === "resting") what = remaining !== null ? `Resting · ${duration(remaining)} left` : "Resting";
+    else if (a.timed) what = `By the clock${about}${meat !== null ? ` · meat ${deg(meat)}` : ""}`;
+    else if (a.stalled) what = "In the stall";
+    else if (a.waiting) what = "Waiting for the meat to go on";
+    else if (a.off_heat) what = "Off the grill · waiting for it to go back on";
+    else if (remaining !== null) what = `${duration(remaining)} left${about}`;
+    else what = "Cooking · working out the time";
+    if (!quietGrill && !tone && ["low", "high"].includes(a.grill_state)) [what, tone] = [`Grill ${a.grill_state} · ${what}`, "bad"];
+    const icon = state === "done" ? "mdi:check" : state === "resting" ? "mdi:timer-sand" : a.timed ? "mdi:timer-outline" : "mdi:grill";
+    let figure = `<div class="t">${deg(meat)}</div>${state === "cooking" && pull !== null ? `<div class="of">of ${deg(pull)}</div>` : ""}`;
+    if (a.timed && meat === null) {
+      figure = state === "done" ? "" : `<div class="t">${remaining !== null ? Math.ceil(remaining) : "--"}<small>min</small></div><div class="of">left</div>`;
+    }
+    return `<div class="row" ${attrs}>
+      ${dial(state === "cooking" ? (progress ?? 0) / 100 : 1, `<ha-icon icon="${icon}"></ha-icon>`, state === "cooking" ? "" : state === "resting" ? "rest" : "done")}
+      <div class="mid"><div class="name">${esc(a.cook_name || `Cook ${n}`)}${who}</div><div class="what ${tone}">${esc(what)}</div></div>
+      <div class="temp">${figure}</div>${after}
+    </div>`;
   }
 
   _select(key, entityId, label, extra) {
@@ -403,9 +521,9 @@ class CookManagerCookCard extends CookManagerBase {
     const parts = Object.values(ids).map((id) => {
       const s = this._state(id);
       const a = s ? s.attributes : null;
-      return s ? [s.state, a.options, a.stage, a.grill_state, a.stalled, a.probe_lost, a.lid_open, a.awaiting_pull, a.waiting, a.off_heat, a.meat_ambient, a.wrapped, a.turned, a.cook_name, a.target, a.notify, a.notify_summary, a.notify_choices, a.alerts] : null;
+      return s ? [s.state, a.options, a.stage, a.grill_state, a.stalled, a.probe_lost, a.lid_open, a.awaiting_pull, a.waiting, a.off_heat, a.meat_ambient, a.wrapped, a.turned, a.cook_name, a.target, a.notify, a.notify_summary, a.notify_choices, a.alerts, a.pit, a.pit_name, a.timed, a.minutes, a.turn_reminder, a.recipe_grill, a.claimed] : null;
     });
-    return JSON.stringify([parts, this._history ? this._history.stamp : 0, this._settings]);
+    return JSON.stringify([parts, this._history ? this._history.stamp : 0, this._settings, this._error || ""]);
   }
 
   async _loadHistory(force) {
@@ -496,14 +614,54 @@ class CookManagerCookCard extends CookManagerBase {
       return;
     }
     if (!status) return;
+    const e = this._e;
+    if (act === "by-time" || act === "by-temp") {
+      // A cook by the clock is one with minutes set; none means it cooks to the meat target.
+      const now = num(this._state(e.duration)?.state) ?? 0;
+      if (act === "by-time" && now <= 0) this._setNumber(e.duration, this._minutes || 10);
+      if (act === "by-temp" && now > 0) {
+        this._minutes = now;
+        this._setNumber(e.duration, 0);
+      }
+      return;
+    }
+    if (act === "pit-target") {
+      const wanted = this._temp(num(status.attributes.recipe_grill));
+      if (wanted !== null) this._setNumber(e.grill_target, wanted);
+      return;
+    }
+    if (act === "release") {
+      this._hass.callWS({ type: `${DOMAIN}/release_cook`, slot: this._config.slot }).catch((err) => {
+        this._error = (err && err.message) || "That did not work.";
+        this._update(true);
+      });
+      return;
+    }
     const [kind, value] = [act.slice(0, act.indexOf(":")), act.slice(act.indexOf(":") + 1)];
     const toggled = (list) => (list.includes(value) ? list.filter((item) => item !== value) : [...list, value]);
     const data = { slot: this._config.slot };
     if (kind === "notify") data.notify = toggled(status.attributes.notify || []);
     else if (kind === "alert") data.alerts = toggled(status.attributes.alerts || []);
     else if (act === "alerts-default") data.alerts = null;
+    else if (act === "turn") data.turn_reminder = !status.attributes.turn_reminder;
     else return;
     this._hass.callService(DOMAIN, "configure_cook", data);
+  }
+
+  /* The pit a cook is in rules its grill probe, target and controller; say so in one line. */
+  _pitNote(status) {
+    const a = status.attributes;
+    if (!a.pit) return "";
+    const target = num(this._state(this._e.grill_target)?.state);
+    const wanted = this._temp(num(a.recipe_grill));
+    const differs = wanted !== null && target !== null && Math.round(wanted) !== Math.round(target);
+    if (differs && status.state === "idle") {
+      return `<div class="banner note"><span>The recipe cooks at ${deg(wanted)}. ${esc(a.pit_name)} is set to ${deg(target)}.</span>
+        <button data-act="pit-target">Set ${deg(wanted)}</button></div>`;
+    }
+    if (this._config.embedded) return "";
+    const grill = num(this._state(this._e.grill_temperature)?.state);
+    return `<div class="banner note">In ${esc(a.pit_name)}${grill !== null ? `, at ${deg(grill)}` : ""}${target !== null ? ` · target ${deg(target)}` : ""}. The pit's probe, target and controller are set on the pit.</div>`;
   }
 
   _renderSettings(status) {
@@ -529,7 +687,7 @@ class CookManagerCookCard extends CookManagerBase {
       <div class="checks">${people}</div>${sections}
       <div class="group"><span>Cook</span></div>
       <div class="grid2">
-        ${this._select("grill_controller", e.grill_controller, "Grill controller")}
+        ${this._select("grill_controller", e.grill_controller, a.pit ? "Pit controller" : "Grill controller")}
         ${this._stepper(e.weight, "Weight", "kg")}
       </div>
       <div class="actions"><button class="btn" data-act="settings"><ha-icon icon="mdi:check"></ha-icon>Done</button></div>`;
@@ -537,7 +695,9 @@ class CookManagerCookCard extends CookManagerBase {
 
   _renderSetup(status) {
     const e = this._e;
+    const a = status.attributes;
     const slot = this._config.slot;
+    const embedded = this._config.embedded;
     const name = this._state(e.name);
     const meatNow = num(this._state(e.temperature)?.state);
     const grillNow = num(this._state(e.grill_temperature)?.state);
@@ -546,8 +706,25 @@ class CookManagerCookCard extends CookManagerBase {
     const hasDoneness = doneness && (doneness.attributes.options || []).length > 1;
     const probe = this._state(e.probe)?.state;
     const noProbe = !probe || probe === "None";
+    const timed = (num(this._state(e.duration)?.state) ?? 0) > 0;
+    const canTime = Boolean(this._state(e.duration));
+    const inPit = Boolean(a.pit);
+    const hasPits = (a.pits || []).length > 0 && this._state(e.pit);
+    const check = (on, act, label) =>
+      `<button class="check${on ? " on" : ""}" data-act="${act}" aria-pressed="${on}"><span>${label}</span><i></i></button>`;
+    const meatSelect = this._select("probe", e.probe, timed ? "Meat probe (optional)" : "Meat probe", meatNow !== null ? deg(meatNow) : "");
+    const grillSelect = inPit ? "" : this._select("grill_probe", e.grill_probe, "Grill probe", grillNow !== null ? deg(grillNow) : "");
+    const pitSelect = hasPits ? this._select("pit", e.pit, "Pit") : "";
+    // Two to a row: the pit beside the meat probe when the pit brings the grill probe with it.
+    const probes = inPit
+      ? `<div class="grid2">${pitSelect}${meatSelect}</div>`
+      : `${pitSelect}<div class="grid2">${meatSelect}${grillSelect}</div>`;
+    const meatTarget = timed ? this._stepper(e.duration, "Cook time", "min") : this._stepper(e.target, "Meat target", "°");
+    const grillTarget = inPit ? "" : this._stepper(e.grill_target, "Grill target", "°");
+    const turn = timed ? check(Boolean(a.turn_reminder), "turn", "Remind me to turn") : "";
     return `
-      <div class="head"><ha-icon icon="mdi:grill"></ha-icon><div class="title">Cook ${slot}</div><span class="pill">Ready to set up</span>${this._cog()}</div>
+      ${embedded ? "" : `<div class="head"><ha-icon icon="mdi:grill"></ha-icon><div class="title">Cook ${slot}</div><span class="pill">Ready to set up</span>${this._cog()}</div>`}
+      ${this._error ? `<div class="banner bad"><ha-icon icon="mdi:alert"></ha-icon>${esc(this._error)}</div>` : ""}
       <div class="field"><label><span>Name</span></label>
         <input type="text" data-text="${e.name}" value="${esc(name && !["unknown", "unavailable"].includes(name.state) ? name.state : "")}"
           placeholder="${esc(recipe && recipe !== "Manual" ? recipe : "What are you cooking?")}" maxlength="60" aria-label="Cook name"></div>
@@ -555,16 +732,20 @@ class CookManagerCookCard extends CookManagerBase {
         ${this._select("recipe", e.recipe, "Recipe")}
         ${hasDoneness ? this._select("doneness", e.doneness, "Doneness") : ""}
       </div>
-      <div class="grid2">
-        ${this._select("probe", e.probe, "Meat probe", meatNow !== null ? deg(meatNow) : "")}
-        ${this._select("grill_probe", e.grill_probe, "Grill probe", grillNow !== null ? deg(grillNow) : "")}
+      ${probes}
+      ${canTime ? `<div class="seg" role="group" aria-label="Cook to">${check(!timed, "by-temp", "To a temperature")}${check(timed, "by-time", "By time")}</div>` : ""}
+      <div class="${grillTarget || turn ? "grid2" : ""}">
+        ${meatTarget}
+        ${timed && turn && !grillTarget ? `<div class="checks" style="margin:0;grid-template-columns:1fr">${turn}</div>` : grillTarget}
       </div>
-      <div class="grid2">
-        ${this._stepper(e.target, "Meat target", "°")}
-        ${this._stepper(e.grill_target, "Grill target", "°")}
+      ${timed && turn && grillTarget ? `<div class="checks" style="grid-template-columns:1fr">${turn}</div>` : ""}
+      ${this._pitNote(status)}
+      ${noProbe && !timed ? `<div class="banner note">Plug in a probe and pick it as the meat probe to track the cook${canTime ? ", or choose By time" : ""}.</div>` : ""}
+      <div class="actions">
+        ${embedded && a.claimed ? `<button class="btn slim" data-act="release" aria-label="Remove this cook"><ha-icon icon="mdi:close"></ha-icon>Remove</button>` : ""}
+        <button class="btn go" data-press="${e.start}"><ha-icon icon="mdi:play"></ha-icon>Start cook</button>
+        ${embedded ? `<button class="btn slim" data-act="settings" aria-label="Cook settings"><ha-icon icon="mdi:cog"></ha-icon></button>` : ""}
       </div>
-      ${noProbe ? `<div class="banner note">Plug in a probe and pick it as the meat probe to track the cook.</div>` : ""}
-      <div class="actions"><button class="btn go" data-press="${e.start}"><ha-icon icon="mdi:play"></ha-icon>Start cook</button></div>
       ${this._meta(status)}`;
   }
 
@@ -572,6 +753,7 @@ class CookManagerCookCard extends CookManagerBase {
     const e = this._e;
     const a = status.attributes;
     const state = status.state;
+    const embedded = this._config.embedded;
     this._loadHistory(false);
     const meat = num(this._state(e.temperature)?.state);
     const grill = num(this._state(e.grill_temperature)?.state);
@@ -582,6 +764,8 @@ class CookManagerCookCard extends CookManagerBase {
     const target = this._temp(num(a.target));
     const grillTarget = this._temp(num(a.grill_target));
     const name = a.cook_name || `Cook ${this._config.slot}`;
+    const timed = Boolean(a.timed);
+    const inPit = Boolean(a.pit);
     const pill = { cooking: ["hot", "Cooking"], resting: ["rest", "Resting"], done: ["done", "Done"] }[state] || ["", state];
 
     let under = pull !== null ? `pull at ${deg(pull)}` : "";
@@ -589,13 +773,24 @@ class CookManagerCookCard extends CookManagerBase {
     if (state === "resting") under = "off the heat";
     if (state === "done") under = a.max_temperature ? `peaked at ${deg(this._temp(num(a.max_temperature)))}` : "ready";
     const fraction = state === "cooking" ? (progress ?? 0) / 100 : 1;
-    const centre = `<div class="cap">${state === "resting" ? "Resting" : "Meat"}</div><div class="big">${deg(meat)}</div><div class="under">${under}</div>`;
+    let centre = `<div class="cap">${state === "resting" ? "Resting" : "Meat"}</div><div class="big">${deg(meat)}</div><div class="under">${under}</div>`;
+    if (timed) {
+      // By the clock: the dial counts the minutes down. A probe, if there is one, is only shown.
+      const left = state === "done" ? 0 : remaining;
+      const total = num(a.minutes);
+      let below = total !== null ? `of ${duration(total)}` : "";
+      if (state === "cooking" && a.turn_reminder && !a.turned && total !== null) below += ` · turn at ${duration(total / 2)}`;
+      if (state === "resting") below = "off the heat";
+      if (state === "done") below = total !== null ? `${duration(total)} cooked` : "ready";
+      centre = `<div class="cap">${state === "resting" ? "Rest left" : state === "done" ? "Done" : "Time left"}</div>
+        <div class="big">${left !== null ? Math.ceil(left) : "--"}<small>min</small></div><div class="under">${below}</div>`;
+    }
 
     const banners = [];
     if (state === "done") banners.push(`<div class="banner done"><ha-icon icon="mdi:check-circle"></ha-icon>${esc(name)} is ready.</div>`);
     if (a.awaiting_pull) banners.push(`<div class="banner done"><ha-icon icon="mdi:fire-off"></ha-icon>At temperature. Take it off; the rest starts when it leaves the heat.</div>`);
     if (a.probe_lost) banners.push(`<div class="banner bad"><ha-icon icon="mdi:alert"></ha-icon>No reading from the meat probe.</div>`);
-    if (a.waiting) banners.push(`<div class="banner note">Ready. The time estimate starts when the meat goes on the grill.</div>`);
+    if (a.waiting && !timed) banners.push(`<div class="banner note">Ready. The time estimate starts when the meat goes on the grill.</div>`);
     if (a.off_heat) banners.push(`<div class="banner note">Off the grill. The cook carries on when it goes back on; press Next stage if it is finished.</div>`);
     if (a.stalled) banners.push(`<div class="banner note">In the stall. No time estimate until the temperature climbs again.</div>`);
 
@@ -603,9 +798,18 @@ class CookManagerCookCard extends CookManagerBase {
     const timeLabel = state === "resting" ? "Rest left" : "Time left";
     // The meat probe's own ambient sensor, when a separate pit probe reads the grill.
     const atMeat = a.meat_ambient !== null && a.meat_ambient !== undefined ? this._temp(num(a.meat_ambient)) : null;
-    const stats = `<div class="stats">
-        <div class="stat${grillWarn ? " warn" : ""}"><div class="l">Grill</div><div class="v">${deg(grill)}</div>
-          <div class="s">${grillTarget !== null ? `target ${deg(grillTarget)}` : "no target"}${a.lid_open ? " · lid open" : grillWarn ? ` · ${a.grill_state}` : ""}${atMeat !== null ? `<br>${deg(atMeat)} at the meat${a.wrapped ? ", wrapped" : ""}` : ""}</div></div>
+    const grillStat = `<div class="stat${grillWarn ? " warn" : ""}"><div class="l">${inPit ? "Pit" : "Grill"}</div><div class="v">${deg(grill)}</div>
+          <div class="s">${grillTarget !== null ? `target ${deg(grillTarget)}` : "no target"}${a.lid_open ? " · lid open" : grillWarn ? ` · ${a.grill_state}` : ""}${atMeat !== null ? `<br>${deg(atMeat)} at the meat${a.wrapped ? ", wrapped" : ""}` : ""}</div></div>`;
+    const stats = timed
+      ? `<div class="stats">
+        ${grillStat}
+        <div class="stat"><div class="l">${state === "done" ? "Finished" : "Ends"}</div><div class="v">${state === "done" ? clock(a.finished) || "--" : clock(finish) && remaining !== null ? clock(finish) : "--"}</div>
+          <div class="s">${state === "resting" ? "rest over" : state === "done" ? "by the clock" : "by the clock"}</div></div>
+        <div class="stat"><div class="l">Meat</div><div class="v">${deg(meat)}</div>
+          <div class="s">${meat !== null ? "shown only" : "no probe"}</div></div>
+      </div>`
+      : `<div class="stats">
+        ${grillStat}
         <div class="stat"><div class="l">${timeLabel}</div><div class="v">${state === "done" ? "0 min" : duration(remaining)}</div>
           <div class="s">${clock(finish) && remaining !== null ? `about ${clock(finish)}` : a.stalled ? "stalled" : state === "done" ? "finished" : a.waiting ? "not on the grill yet" : a.off_heat ? "off the grill" : "working it out"}</div></div>
         <div class="stat"><div class="l">Rate</div><div class="v">${a.rate_per_hour !== null && a.rate_per_hour !== undefined ? `${a.rate_per_hour > 0 ? "+" : ""}${Math.round(a.rate_per_hour)}°` : "--"}</div>
@@ -617,25 +821,271 @@ class CookManagerCookCard extends CookManagerBase {
       : "";
     const moreStages = (a.stage_number || 1) < (a.stage_count || 1) || a.awaiting_pull;
     // Back to cooking: from a rest that began too soon, or a cook that finished short.
-    const canGoBack = state === "resting" || state === "done";
+    // Not by the clock: its time is up, so going back would end it again at once.
+    const canGoBack = !timed && (state === "resting" || state === "done");
+    // In a pit the grill target is the pit's, and is set there when the pit is in view.
+    const steppers = [timed ? this._stepper(e.duration, "Cook time", "min") : this._stepper(e.target, "Meat target", "°")];
+    if (!(inPit && embedded)) steppers.push(this._stepper(e.grill_target, inPit ? "Pit target" : "Grill target", "°"));
+    const sub = [a.recipe && a.recipe !== "Manual" ? a.recipe : null, a.doneness, embedded ? null : a.pit_name].filter(Boolean).join(" · ");
 
     return `
-      <div class="head"><ha-icon icon="mdi:grill"></ha-icon><div class="title">${esc(name)}</div><span class="pill ${pill[0]}">${pill[1]}</span>${this._cog()}</div>
-      <div class="sub">${esc([a.recipe && a.recipe !== "Manual" ? a.recipe : null, a.doneness].filter(Boolean).join(" · "))}</div>
+      ${embedded
+        ? `<div class="head"><div class="sub" style="margin:0;flex:1">${esc(sub)}</div>${this._cog()}</div>`
+        : `<div class="head"><ha-icon icon="${timed ? "mdi:timer-outline" : "mdi:grill"}"></ha-icon><div class="title">${esc(name)}</div><span class="pill ${pill[0]}">${pill[1]}</span>${this._cog()}</div>
+      <div class="sub">${esc(sub)}</div>`}
       ${banners.join("")}
       ${dial(fraction, centre, state === "cooking" ? "" : state === "resting" ? "rest" : "done")}
       ${stats}
-      ${this._chart(pull)}
+      ${this._chart(timed ? null : pull)}
       ${stages}
-      ${state === "cooking" ? `<div class="grid2">${this._stepper(e.target, "Meat target", "°")}${this._stepper(e.grill_target, "Grill target", "°")}</div>` : ""}
+      ${state === "cooking" ? `<div class="${steppers.length > 1 ? "grid2" : ""}">${steppers.join("")}</div>` : ""}
       <div class="actions">
         ${canGoBack ? `<button class="btn" data-press="${e.previous_stage}" data-confirm="Go back to cooking?"><ha-icon icon="mdi:skip-previous"></ha-icon>Back to cooking</button>` : ""}
-        ${moreStages ? `<button class="btn" data-press="${e.next_stage}"><ha-icon icon="mdi:skip-next"></ha-icon>Next stage</button>` : ""}
+        ${timed && state === "done" ? `<button class="btn" data-press="${e.start}"><ha-icon icon="mdi:replay"></ha-icon>Same again</button>` : ""}
+        ${moreStages ? `<button class="btn" data-press="${e.next_stage}"><ha-icon icon="mdi:skip-next"></ha-icon>${timed ? "Take it off now" : "Next stage"}</button>` : ""}
         ${state === "done"
           ? `<button class="btn go" data-press="${e.stop}"><ha-icon icon="mdi:check"></ha-icon>Finish</button>`
           : `<button class="btn stop" data-press="${e.stop}" data-confirm="Stop this cook?"><ha-icon icon="mdi:stop"></ha-icon>Stop</button>`}
       </div>
       ${this._meta(status)}`;
+  }
+}
+
+/* Every pit, each with its cooks under it. One line a cook; tap one for the whole of it. */
+class CookManagerPitCard extends CookManagerBase {
+  static getStubConfig() {
+    return {};
+  }
+
+  setConfig(config) {
+    this._config = { ...config };
+    this._signature = null;
+    this._open = this._open ?? null; // the slot whose cook is unfolded
+    this._setup = this._setup || {}; // pits whose probe and controller are in view
+    this._mine = false;
+    this._error = null;
+    this._cards = this._cards || {}; // the unfolded cook cards, kept so they are not built again
+  }
+
+  getCardSize() {
+    return 8;
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    for (const card of Object.values(this._cards || {})) card.hass = hass;
+    this._update();
+  }
+
+  _wanted(pit) {
+    const want = this._config.pit;
+    if (!want) return true;
+    const key = String(want).toLowerCase();
+    return pit.id === key || pit.name.toLowerCase() === key || pit.id === key.replace(/[^a-z0-9]+/g, "_");
+  }
+
+  _collect() {
+    const hass = this._hass;
+    this._pits = pitList(hass).filter((pit) => this._wanted(pit));
+    this._slots = slotList(hass);
+    const me = hass.user?.id;
+    this._others = this._slots.some((slot) => {
+      const by = slot.status.attributes.started_by_user;
+      return RUNNING.includes(slot.status.state) && by && by !== me;
+    });
+    const pits = this._pits.map((pit) => Object.values(pit.ids).map((id) => {
+      const s = this._state(id);
+      return s ? [s.state, s.attributes.options, s.attributes] : null;
+    }));
+    const slots = this._slots.map((slot) => {
+      const a = slot.status.attributes;
+      return [slot.n, slot.status.state, a.cook_name, a.recipe, a.pit, a.claimed, a.started_by, a.started_by_user, a.timed, a.minutes,
+        a.probe_lost, a.stalled, a.waiting, a.off_heat, a.grill_state, a.pull_temperature,
+        ...["temperature", "time_remaining", "finish_time", "progress"].map((key) => this._state(slot.ids[key])?.state)];
+    });
+    return JSON.stringify([pits, slots, this._open, this._setup, this._mine, this._error, me]);
+  }
+
+  /* The cooks to list under a pit (or under none): running ones, and ones being set up. */
+  _cooks(pitId) {
+    const me = this._hass.user?.id;
+    return this._slots.filter((slot) => {
+      const a = slot.status.attributes;
+      if ((a.pit || null) !== pitId) return false;
+      const running = RUNNING.includes(slot.status.state);
+      if (!running && !a.claimed) return false;
+      return !(this._mine && this._others && running && a.started_by_user && a.started_by_user !== me);
+    });
+  }
+
+  _update(force) {
+    if (!this._hass || !this._config) return;
+    const active = this.shadowRoot.activeElement;
+    const within = active && active.shadowRoot ? active.shadowRoot.activeElement : active;
+    if (!force && within && ["SELECT", "INPUT"].includes(within.tagName)) return;
+    const signature = this._collect();
+    if (!force && signature === this._signature) return;
+    this._signature = signature;
+    const html = this._render();
+    for (const card of Object.values(this._cards)) card.remove();
+    this.shadowRoot.innerHTML = `<style>${STYLE}</style>${html}`;
+    // The unfolded cook is a cook card of its own, put back where it was.
+    const host = this.shadowRoot.querySelector("[data-host]");
+    const keep = host ? Number(host.dataset.host) : null;
+    for (const n of Object.keys(this._cards)) if (Number(n) !== keep) delete this._cards[n];
+    if (host) {
+      if (!this._cards[keep]) {
+        const card = document.createElement("cook-manager-cook-card");
+        card.setConfig({ slot: keep, embedded: true });
+        this._cards[keep] = card;
+      }
+      this._cards[keep].hass = this._hass;
+      host.appendChild(this._cards[keep]);
+    }
+  }
+
+  async _action(act) {
+    const [kind, value] = act.includes(":") ? [act.slice(0, act.indexOf(":")), act.slice(act.indexOf(":") + 1)] : [act, ""];
+    this._error = null;
+    if (kind === "open") {
+      this._open = this._open === Number(value) ? null : Number(value);
+    } else if (kind === "setup") {
+      const pit = (this._pits || []).find((item) => item.id === value);
+      if (pit) this._setup = { ...this._setup, [value]: !this._shown(pit) };
+    } else if (kind === "mine") {
+      this._mine = value === "1";
+    } else if (kind === "add") {
+      try {
+        const result = await this._hass.callWS({ type: `${DOMAIN}/new_cook`, pit: value || null });
+        this._open = result.slot;
+      } catch (err) {
+        this._error = (err && err.message) || "A new cook could not be added.";
+      }
+    } else if (kind === "light" || kind === "out") {
+      const pit = (this._pits || []).find((item) => item.id === value);
+      if (!pit) return;
+      const { [value]: dropped, ...rest } = this._setup;
+      this._setup = rest;
+      try {
+        await this._call("switch", kind === "light" ? "turn_on" : "turn_off", pit.ids.pit_lit);
+      } catch (err) {
+        this._error = (err && err.message) || "That did not work.";
+      }
+    }
+    this._update(true);
+  }
+
+  _rows(pitId, quietGrill) {
+    const cooks = this._cooks(pitId);
+    if (this._open !== null && !this._slots.some((slot) => slot.n === this._open && (RUNNING.includes(slot.status.state) || slot.status.attributes.claimed))) {
+      this._open = null; // finished and gone
+    }
+    if (!cooks.length) return "";
+    const rows = cooks.map((slot) => {
+      const open = this._open === slot.n;
+      const row = this._cookRow(slot, {
+        attrs: `data-act="open:${slot.n}" role="button" tabindex="0" aria-expanded="${open}"`,
+        after: `<ha-icon class="chev" icon="mdi:chevron-${open ? "up" : "down"}"></ha-icon>`,
+        quietGrill,
+      });
+      return open ? `${row}<div class="detail" data-host="${slot.n}"></div>` : row;
+    });
+    return `<div class="rows">${rows.join("")}</div>`;
+  }
+
+  /* A pit's probe, controller and target are in view when asked for, and at first for a pit
+     that is off and has no probe yet: it needs one to be watched. */
+  _shown(pit) {
+    const asked = this._setup[pit.id];
+    if (asked !== undefined) return asked;
+    return pit.status.state === "off" && !pit.status.attributes.probe;
+  }
+
+  _pit(pit) {
+    const a = pit.status.attributes;
+    const ids = pit.ids;
+    const state = pit.status.state;
+    const lit = state !== "off";
+    const temp = num(this._state(ids.pit_temperature)?.state);
+    const target = num(this._state(ids.pit_target)?.state);
+    const cooking = this._slots.filter((slot) => slot.status.attributes.pit === pit.id && slot.status.state === "cooking");
+    const hasProbe = Boolean(a.probe);
+    let pill = { off: ["", "Off"], heating: ["hot", "Heating"], ready: ["done", "Ready"], low: ["bad", "Low"], high: ["bad", "High"] }[state] || ["", state];
+    if (lit && a.lid_open) pill = ["rest", "Lid open"];
+    if (lit && !hasProbe) pill = ["hot", "Lit"];
+
+    const about = [a.probe_name ? `${a.probe_name}${!lit && temp !== null ? ` at ${deg(temp)}` : ""}` : "No pit probe"];
+    if (a.controller_name) about.push(lit ? `${a.controller_name} holds it` : a.controller_name);
+    if (lit && a.started) about.push(`lit ${clock(a.started)}${a.started_by ? ` by ${a.started_by}` : ""}`);
+    if (!lit && target !== null) about.push(`target ${deg(target)}`);
+    const banners = [];
+    if (this._error) banners.push(`<div class="banner bad"><ha-icon icon="mdi:alert"></ha-icon>${esc(this._error)}</div>`);
+    if (lit && !hasProbe) banners.push(`<div class="banner note">No pit probe chosen. Pick one under the cog to watch the temperature; cooks with a wireless probe watch their own.</div>`);
+    else if (lit && temp === null) banners.push(`<div class="banner bad"><ha-icon icon="mdi:alert"></ha-icon>No reading from the pit probe.</div>`);
+    else if (lit && a.falling) banners.push(`<div class="banner bad"><ha-icon icon="mdi:fire-alert"></ha-icon>The pit is losing heat. Check the fuel.</div>`);
+
+    const setup = `<div class="grid2">
+        ${this._select("pit_probe", ids.pit_probe, "Pit probe", !lit && temp !== null ? deg(temp) : "")}
+        ${this._select("pit_controller", ids.pit_controller, "Controller")}
+      </div>`;
+    const fan = num(a.output);
+    const since = a.started ? (Date.now() - new Date(a.started).getTime()) / 60000 : null;
+    const warn = ["low", "high"].includes(state);
+    const stats = `<div class="stats">
+        <div class="stat${warn ? " warn" : ""}"><div class="l">Pit</div><div class="v">${deg(temp)}</div>
+          <div class="s">${target !== null ? `target ${deg(target)}` : ""}${a.lid_open ? " · lid open" : warn ? ` · ${state}` : ""}</div></div>
+        ${a.controller
+          ? `<div class="stat"><div class="l">Fan</div><div class="v">${fan !== null ? `${Math.round(fan)} %` : "--"}</div><div class="s">${esc(a.controller_name || "")}</div></div>`
+          : `<div class="stat"><div class="l">Lit</div><div class="v">${since !== null ? duration(since) : "--"}</div><div class="s">no controller</div></div>`}
+        <div class="stat"><div class="l">Cooks</div><div class="v">${cooking.length}</div><div class="s">on the grill</div></div>
+      </div>`;
+    const showSetup = this._shown(pit);
+    return `<ha-card>
+      <div class="head"><ha-icon icon="${lit ? "mdi:fire" : "mdi:grill-outline"}"></ha-icon><div class="title">${esc(pit.name)}</div>
+        <span class="pill ${pill[0]}">${pill[1]}</span>
+        <button class="cog" data-act="setup:${esc(pit.id)}" aria-label="Pit probe and controller" aria-expanded="${showSetup}"><ha-icon icon="mdi:cog"></ha-icon></button></div>
+      <div class="sub">${esc(about.join(" · "))}</div>
+      ${banners.join("")}
+      ${lit ? stats : ""}
+      ${showSetup ? setup : ""}
+      ${lit || showSetup ? this._stepper(ids.pit_target, "Pit target", "°") : ""}
+      ${this._rows(pit.id, hasProbe)}
+      <div class="actions">
+        ${lit ? "" : `<button class="btn go" data-act="light:${esc(pit.id)}"><ha-icon icon="mdi:fire"></ha-icon>Light the pit</button>`}
+        <button class="btn" data-act="add:${esc(pit.id)}"><ha-icon icon="mdi:plus"></ha-icon>Add a cook</button>
+        ${lit && !cooking.length ? `<button class="btn stop slim" data-act="out:${esc(pit.id)}"><ha-icon icon="mdi:fire-off"></ha-icon>Put out</button>` : ""}
+      </div>
+    </ha-card>`;
+  }
+
+  _render() {
+    const single = Boolean(this._config.pit);
+    if (single && !this._pits.length) {
+      return `<ha-card><div class="empty">The pit "${esc(this._config.pit)}" was not found. Pits are named in Cook Manager's setup options.</div></ha-card>`;
+    }
+    const parts = [];
+    if (!single && this._others) {
+      parts.push(`<div class="filter" role="group" aria-label="Whose cooks">
+        <button class="chipbtn${this._mine ? "" : " on"}" data-act="mine:0" aria-pressed="${!this._mine}">All cooks</button>
+        <button class="chipbtn${this._mine ? " on" : ""}" data-act="mine:1" aria-pressed="${this._mine}">Mine</button></div>`);
+    }
+    for (const pit of this._pits) parts.push(this._pit(pit));
+    if (!single) {
+      const loose = this._rows(null, false);
+      const none = !this._pits.length;
+      if (loose || none) {
+        parts.push(`<ha-card>
+          <div class="head"><ha-icon icon="mdi:grill"></ha-icon><div class="title">${none ? "Cooks" : "Other cooks"}</div></div>
+          ${none ? `<div class="sub">Name your pits under Pits in Cook Manager's setup options to group cooks by pit.</div>` : ""}
+          ${none && this._error ? `<div class="banner bad"><ha-icon icon="mdi:alert"></ha-icon>${esc(this._error)}</div>` : ""}
+          ${loose}
+          <div class="actions"><button class="btn" data-act="add:"><ha-icon icon="mdi:plus"></ha-icon>Add a cook</button></div>
+        </ha-card>`);
+      } else {
+        parts.push(`<button class="meta" data-act="add:">Add a cook that is in none of the pits</button>`);
+      }
+    }
+    return `<div class="stack">${parts.join("")}</div>`;
   }
 }
 
@@ -735,33 +1185,28 @@ class CookManagerSummaryCard extends CookManagerBase {
     return 2;
   }
 
-  _slots() {
-    const slots = [];
-    for (let n = 1; n <= 8; n += 1) {
-      const ids = deviceEntities(this._hass, (id) => id.endsWith(`_slot${n}`), SLOT_DEFAULTS(n));
-      const status = this._state(ids.status);
-      if (status && ["cooking", "resting", "done"].includes(status.state)) slots.push({ n, ids, status });
-    }
-    return slots;
-  }
-
   _collect() {
-    this._active = this._slots();
-    return JSON.stringify(
+    const hass = this._hass;
+    this._active = slotList(hass).filter((slot) => RUNNING.includes(slot.status.state));
+    this._lit = pitList(hass).filter((pit) => pit.status.state !== "off" || this._active.some((slot) => slot.status.attributes.pit === pit.id));
+    return JSON.stringify([
       this._active.map((slot) => [
         slot.n,
         slot.status.state,
         slot.status.attributes,
         ...["temperature", "time_remaining", "finish_time", "progress"].map((key) => this._state(slot.ids[key])?.state),
-      ])
-    );
+      ]),
+      this._lit.map((pit) => [pit.id, pit.status.state, pit.status.attributes, this._state(pit.ids.pit_temperature)?.state, this._state(pit.ids.pit_target)?.state]),
+      hass.user?.id,
+    ]);
   }
 
   _update(force) {
     super._update(force);
     const card = this.shadowRoot.querySelector("ha-card");
     if (card) card.classList.add("summary");
-    this.style.display = this._active && !this._active.length && !this._config.show_idle ? "none" : "";
+    const nothing = this._active && !this._active.length && !(this._lit || []).length;
+    this.style.display = nothing && !this._config.show_idle ? "none" : "";
   }
 
   _onClick() {
@@ -772,38 +1217,33 @@ class CookManagerSummaryCard extends CookManagerBase {
   }
 
   _render() {
-    if (!this._active.length) {
+    if (!this._active.length && !this._lit.length) {
       return `<div class="row">${dial(0, '<ha-icon icon="mdi:grill"></ha-icon>', "off")}
         <div class="mid"><div class="name">BBQ</div><div class="what">Nothing cooking${this._config.navigation_path ? " · tap to start a cook" : ""}</div></div></div>`;
     }
-    return this._active
-      .map(({ n, ids, status }) => {
-        const a = status.attributes;
-        const state = status.state;
-        const meat = num(this._state(ids.temperature)?.state);
-        const remaining = num(this._state(ids.time_remaining)?.state);
-        const finish = this._state(ids.finish_time)?.state;
-        const progress = num(this._state(ids.progress)?.state);
-        const pull = this._temp(num(a.pull_temperature));
-        let what = "Cooking";
-        let tone = "";
-        if (state === "done") [what, tone] = ["Ready", "good"];
-        else if (a.probe_lost) [what, tone] = ["No reading from the probe", "bad"];
-        else if (state === "resting") what = remaining !== null ? `Resting · ${duration(remaining)} left` : "Resting";
-        else if (a.stalled) what = "In the stall";
-        else if (a.waiting) what = "Waiting for the meat to go on";
-        else if (a.off_heat) what = "Off the grill · waiting for it to go back on";
-        else if (remaining !== null) what = `${duration(remaining)} left${clock(finish) ? ` · about ${clock(finish)}` : ""}`;
-        else what = "Cooking · working out the time";
-        if (!tone && ["low", "high"].includes(a.grill_state)) [what, tone] = [`Grill ${a.grill_state} · ${what}`, "bad"];
-        const icon = state === "done" ? "mdi:check" : state === "resting" ? "mdi:timer-sand" : "mdi:grill";
-        return `<div class="row">
-          ${dial(state === "cooking" ? (progress ?? 0) / 100 : 1, `<ha-icon icon="${icon}"></ha-icon>`, state === "cooking" ? "" : state === "resting" ? "rest" : "done")}
-          <div class="mid"><div class="name">${esc(a.cook_name || `Cook ${n}`)}</div><div class="what ${tone}">${esc(what)}</div></div>
-          <div class="temp"><div class="t">${deg(meat)}</div>${state === "cooking" && pull !== null ? `<div class="of">of ${deg(pull)}</div>` : ""}</div>
-        </div>`;
-      })
-      .join("");
+    if (!this._lit.length) return this._active.map((slot) => this._cookRow(slot)).join("");
+    // Grouped by pit: one line for the pit, then its cooks.
+    const parts = [];
+    for (const pit of this._lit) {
+      const a = pit.status.attributes;
+      const state = pit.status.state;
+      const temp = num(this._state(pit.ids.pit_temperature)?.state);
+      const target = num(this._state(pit.ids.pit_target)?.state);
+      const bad = ["low", "high"].includes(state) || a.falling;
+      const says = state === "off" ? "not lit" : a.lid_open ? "lid open" : a.falling ? "losing heat" : state;
+      const figure = temp !== null ? `${deg(temp)}${state !== "off" && target !== null ? ` of ${deg(target)}` : ""} · ` : "";
+      parts.push(`<div class="pitline"><span>${esc(pit.name)}</span><b class="${bad ? "bad" : ""}">${esc(figure + says)}</b></div>`);
+      const cooks = this._active.filter((slot) => slot.status.attributes.pit === pit.id);
+      parts.push(cooks.length
+        ? cooks.map((slot) => this._cookRow(slot, { quietGrill: Boolean(a.probe) })).join("")
+        : `<div class="row"><div class="mid"><div class="what">Lit, nothing on yet</div></div></div>`);
+    }
+    const loose = this._active.filter((slot) => !this._lit.some((pit) => pit.id === slot.status.attributes.pit));
+    if (loose.length) {
+      parts.push(`<div class="pitline"><span>Other cooks</span></div>`);
+      parts.push(loose.map((slot) => this._cookRow(slot)).join(""));
+    }
+    return parts.join("");
   }
 }
 
@@ -840,10 +1280,7 @@ class CookManagerHistoryCard extends CookManagerBase {
   /* A cook finishing or being stopped adds to the list, so look again when a slot changes state. */
   _collect() {
     const statuses = [];
-    for (let n = 1; n <= 8; n += 1) {
-      const ids = deviceEntities(this._hass, (id) => id.endsWith(`_slot${n}`), { status: `sensor.cook_${n}` });
-      statuses.push(this._state(ids.status)?.state || "");
-    }
+    for (const slot of registry(this._hass).slots) statuses.push(this._state(slot.ids.status)?.state || "");
     const joined = statuses.join(",");
     if (joined !== this._statuses) {
       const first = this._statuses === null;
@@ -918,12 +1355,17 @@ class CookManagerHistoryCard extends CookManagerBase {
     const rows = this._cooks.slice(0, this._shown).map((cook) => {
       const minutes = (cook.finished_at - cook.started_at) / 60;
       const about = [this._when(cook.started_at), duration(minutes)];
+      if (cook.pit) about.push(cook.pit);
       if (!cook.completed) about.push("stopped early");
       const peak = this._temp(cook.max_meat);
+      // By the clock: the minutes are the figure; a probe's peak, if it had one, is in the detail.
+      const figure = cook.timed
+        ? `<div class="t">${Math.round(cook.minutes ?? minutes)}<small>min</small></div><div class="of">by the clock</div>`
+        : `<div class="t">${deg(peak)}</div><div class="of">of ${deg(this._temp(cook.target))}</div>`;
       return `<button class="row hist" data-act="open:${esc(cook.started_at)}">
-        <div class="hicon"><ha-icon icon="${esc(cook.icon || "mdi:grill")}"></ha-icon></div>
+        <div class="hicon"><ha-icon icon="${esc(cook.timed ? "mdi:timer-outline" : cook.icon || "mdi:grill")}"></ha-icon></div>
         <div class="mid"><div class="name">${esc(cook.name)}</div><div class="what">${esc(about.join(" · "))}</div></div>
-        <div class="temp"><div class="t">${deg(peak)}</div><div class="of">of ${deg(this._temp(cook.target))}</div></div>
+        <div class="temp">${figure}</div>
       </button>`;
     });
     const more = this._cooks.length > this._shown ? `<button class="meta" data-act="more">Show more (${this._cooks.length - this._shown})</button>` : "";
@@ -932,7 +1374,7 @@ class CookManagerHistoryCard extends CookManagerBase {
 
   _renderCook(cook) {
     const record = this._record;
-    const about = [cook.recipe_name, cook.doneness ? cook.doneness.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : null, cook.weight_kg ? `${cook.weight_kg} kg` : null]
+    const about = [cook.recipe_name, cook.doneness ? cook.doneness.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : null, cook.weight_kg ? `${cook.weight_kg} kg` : null, cook.pit]
       .filter((part) => part && part !== cook.name);
     const head = `<div class="head"><button class="cog back" data-act="back" aria-label="Back to the list"><ha-icon icon="mdi:arrow-left"></ha-icon></button>
         <div class="title">${esc(cook.name)}</div><span class="pill">${esc(this._when(cook.started_at))}</span></div>
@@ -942,8 +1384,11 @@ class CookManagerHistoryCard extends CookManagerBase {
     const stats = `<div class="stats">
       <div class="stat"><div class="l">Time</div><div class="v">${duration((cook.finished_at - cook.started_at) / 60)}</div>
         <div class="s">${clock(cook.started_at * 1000)} to ${clock(cook.finished_at * 1000)}</div></div>
-      <div class="stat"><div class="l">Peak</div><div class="v">${deg(this._temp(cook.max_meat))}</div>
-        <div class="s">target ${deg(this._temp(cook.target))}${cook.completed ? "" : " · stopped"}</div></div>
+      ${cook.timed
+        ? `<div class="stat"><div class="l">Cook time</div><div class="v">${cook.minutes !== null && cook.minutes !== undefined ? duration(cook.minutes) : "--"}</div>
+        <div class="s">by the clock${cook.completed ? "" : " · stopped"}${cook.max_meat !== null && cook.max_meat !== undefined ? ` · meat ${deg(this._temp(cook.max_meat))}` : ""}</div></div>`
+        : `<div class="stat"><div class="l">Peak</div><div class="v">${deg(this._temp(cook.max_meat))}</div>
+        <div class="s">target ${deg(this._temp(cook.target))}${cook.completed ? "" : " · stopped"}</div></div>`}
       <div class="stat"><div class="l">Grill peak</div><div class="v">${deg(this._temp(grillPeak))}</div>
         <div class="s">${cook.grill_target !== null && cook.grill_target !== undefined ? `target ${deg(this._temp(cook.grill_target))}` : "no target"}</div></div>
     </div>`;
@@ -960,7 +1405,8 @@ class CookManagerHistoryCard extends CookManagerBase {
     const H = 170;
     const t0 = rows[0][0];
     const t1 = Math.max(rows[rows.length - 1][0], t0 + 60);
-    const pull = record.pull_temp ?? record.target ?? null;
+    const pull = record.timed ? null : record.pull_temp ?? record.target ?? null;
+    const hasMeat = rows.some((row) => row[1] !== null);
     const hasAmbient = rows.some((row) => row[5] !== null && row[5] !== undefined);
     const values = rows.flatMap((row) => [row[1], row[2], row[5]]).filter((v) => v !== null && v !== undefined);
     if (pull !== null) values.push(pull);
@@ -997,13 +1443,13 @@ class CookManagerHistoryCard extends CookManagerBase {
           ${pull !== null ? `<line class="goal" x1="0" x2="${W}" y1="${y(pull).toFixed(1)}" y2="${y(pull).toFixed(1)}"/>` : ""}
           <path class="grill" d="${line(2)}"/>
           ${hasAmbient ? `<path class="ambient" d="${line(5)}"/>` : ""}
-          <path class="meat" d="${line(1)}"/>
+          ${hasMeat ? `<path class="meat" d="${line(1)}"/>` : ""}
         </svg>
         <span class="ylab top">${deg(this._temp(hi))}</span><span class="ylab bottom">${deg(this._temp(lo))}</span>
         <i class="cursor" hidden></i>
       </div>
       <div class="xlab"><span>${clock(t0 * 1000)}</span><span class="readout">Touch the curve for the readings</span><span>${clock(t1 * 1000)}</span></div>
-      <div class="legend"><span><i style="background:var(--cm-heat-2)"></i>Meat</span>
+      <div class="legend">${hasMeat ? `<span><i style="background:var(--cm-heat-2)"></i>Meat</span>` : ""}
         <span><i style="background:var(--secondary-text-color)"></i>Grill</span>
         ${hasAmbient ? `<span><i style="background:var(--cm-heat-1)"></i>At the meat</span>` : ""}
         ${pull !== null ? `<span><i style="background:var(--cm-ok)"></i>Pull at ${deg(this._temp(pull))}</span>` : ""}
@@ -1024,7 +1470,8 @@ class CookManagerHistoryCard extends CookManagerBase {
     cursor.style.left = `${((row[0] - data.t0) / (data.t1 - data.t0)) * 100}%`;
     const readout = this.shadowRoot.querySelector(".readout");
     const near = row[5] !== null && row[5] !== undefined ? ` · at the meat ${deg(this._temp(row[5]))}` : "";
-    readout.textContent = `${clock(row[0] * 1000)} · meat ${deg(this._temp(row[1]))} · grill ${deg(this._temp(row[2]))}${near}`;
+    const meat = row[1] !== null && row[1] !== undefined ? ` · meat ${deg(this._temp(row[1]))}` : "";
+    readout.textContent = `${clock(row[0] * 1000)}${meat} · grill ${deg(this._temp(row[2]))}${near}`;
     readout.classList.add("on");
   }
 
@@ -1044,12 +1491,14 @@ class CookManagerHistoryCard extends CookManagerBase {
 }
 
 if (!customElements.get("cook-manager-cook-card")) customElements.define("cook-manager-cook-card", CookManagerCookCard);
+if (!customElements.get("cook-manager-pit-card")) customElements.define("cook-manager-pit-card", CookManagerPitCard);
 if (!customElements.get("cook-manager-ikamand-card")) customElements.define("cook-manager-ikamand-card", CookManagerIkamandCard);
 if (!customElements.get("cook-manager-summary-card")) customElements.define("cook-manager-summary-card", CookManagerSummaryCard);
 if (!customElements.get("cook-manager-history-card")) customElements.define("cook-manager-history-card", CookManagerHistoryCard);
 
 window.customCards = window.customCards || [];
 window.customCards.push(
+  { type: "cook-manager-pit-card", name: "Cook Manager: pits", description: "Every pit with its cooks under it. Light a pit, add a cook, follow them all." },
   { type: "cook-manager-cook-card", name: "Cook Manager: cook", description: "Set up and follow one cook slot." },
   { type: "cook-manager-ikamand-card", name: "Cook Manager: iKamand", description: "Pit temperature, fan and Fire it up." },
   { type: "cook-manager-summary-card", name: "Cook Manager: summary", description: "One line for each running cook." },

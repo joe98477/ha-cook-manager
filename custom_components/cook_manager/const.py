@@ -29,6 +29,7 @@ CONF_ALERTS = "alerts"
 CONF_NOTIFY_URL = "notify_url"
 CONF_STALE = "stale_minutes"
 CONF_LINKS = "link_sensors"
+CONF_PITS = "pits"
 
 # Alert switches -> the cook events each one covers. Every event is still fired on the bus.
 ALERT_GROUPS: dict[str, tuple[str, ...]] = {
@@ -81,6 +82,9 @@ DEFAULT_GRILL_TARGET = 120.0
 OPTION_NONE = "None"
 OPTION_MANUAL = "Manual"
 OPTION_STANDARD = "Standard"
+
+PIT_OFF = "off"
+PIT_EMOJI = "🔥"
 
 SIGNAL_UPDATE = f"{DOMAIN}_update"
 EVENT_COOK = f"{DOMAIN}_event"

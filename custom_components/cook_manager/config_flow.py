@@ -21,6 +21,7 @@ from .const import (
     CONF_IKAMAND,
     CONF_LINKS,
     CONF_NOTIFY,
+    CONF_PITS,
     CONF_PRE_ALERT,
     CONF_PROBES,
     CONF_SLOTS,
@@ -32,6 +33,8 @@ from .const import (
     DEFAULT_STALE,
     DOMAIN,
 )
+
+from .manager import parse_pits
 
 TITLE = "Cook Manager"
 
@@ -47,6 +50,14 @@ def _schema(hass: HomeAssistant, current: dict[str, Any]) -> vol.Schema:
         {
             vol.Required(CONF_SLOTS, default=current.get(CONF_SLOTS, DEFAULT_SLOTS)): selector.NumberSelector(
                 selector.NumberSelectorConfig(min=1, max=8, step=1, mode=selector.NumberSelectorMode.BOX)
+            ),
+            vol.Optional(CONF_PITS, default=current.get(CONF_PITS, [])): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=list(current.get(CONF_PITS, [])),
+                    multiple=True,
+                    custom_value=True,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
             ),
             vol.Optional(CONF_PROBES, default=current.get(CONF_PROBES, [])): selector.EntitySelector(
                 selector.EntitySelectorConfig(
@@ -108,6 +119,7 @@ def _schema(hass: HomeAssistant, current: dict[str, Any]) -> vol.Schema:
 def _clean(user_input: dict[str, Any]) -> dict[str, Any]:
     data = dict(user_input)
     data[CONF_SLOTS] = int(data[CONF_SLOTS])
+    data[CONF_PITS] = list(parse_pits(data.get(CONF_PITS)).values())
     data.setdefault(CONF_PROBES, [])
     data.setdefault(CONF_CONTROLLERS, [])
     data.setdefault(CONF_NOTIFY, [])
