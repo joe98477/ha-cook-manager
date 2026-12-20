@@ -21,6 +21,7 @@ from .recipes import (
     UNTIL_MEAT,
     UNTIL_MINUTES,
     Stage,
+    relative_reference,
 )
 
 SAMPLE_SECONDS = 30
@@ -74,9 +75,16 @@ FALL_LEVEL_SECONDS = 20 * 60  # no further fall for this long: it has settled
 # A meat probe's own ambient sensor beside a separate pit probe. While that sensor is still
 # about as warm as the pit, a fall of it is the lid and not the meat coming off.
 NEAR_BELOW_PIT = 20.0
-# Reading this far under the pit for this long: the meat is wrapped, the sensor inside.
-WRAP_BELOW_PIT = 15.0
-WRAP_SECONDS = 10 * 60
+# The probe has left the meat, read from the meat reading itself. Meat does not change by
+# degrees within a minute: a reading that does is the probe out in the air, or over the fire.
+PULLED_WINDOW_SECONDS = 60
+PULLED_FALL = 5.0
+PULLED_JUMP = 10.0
+# Once at its temperature, a reading this far under its peak is meat that is off and cooling.
+# Well clear of what a probe does in meat that is still on: the thighs of 19 December read 84,
+# then 80 four minutes later, on the grill throughout.
+PEAK_FALL = 10.0
+PEAK_NEAR = 1.0
 # Turn reminder. The centre lags the surface: heat already in the first side keeps reaching
 # the centre for a few minutes after the turn. So the turn comes that many minutes of rise
 # before the half-way temperature, the faster the cook the earlier, and never more than this
@@ -263,8 +271,15 @@ class Cook:
         self._grill_min: float | None = None
         self._lid = _Fall()  # of the grill reading
         self._near_fall = _Fall()  # of the meat probe's ambient, beside a pit probe
-        self._below_pit_since: float | None = None
         self.awaiting_pull = False  # at temperature, waiting to see the meat come off
+        # The meat probe is out of the meat: its reading is no longer the meat's.
+        self.probe_out = False
+        self._meat_recent: list[tuple[float, float]] = []
+        self._peak: float | None = None
+        self._peak_at: float | None = None
+        # When the meat reading was last at its lowest, for a probe that cannot show the meat
+        # going on: started with the probe lying in the air, it fell as it went into the meat.
+        self._meat_low_at: float | None = None
         # Off the grill part-way through (being wrapped): since when, and the lowest reading since.
         self.off_heat_since: float | None = None
         self._off_min: float | None = None
@@ -350,8 +365,8 @@ class Cook:
     def grill_state(self) -> str | None:
         """ok / low / high once the grill has first reached its band; low while it is sinking."""
         low = self._grill_low_limit()
-        if low is None or self.grill is None or self.off_heat:
-            return None
+        if low is None or self.grill is None or self.off_heat or self.status != CookStatus.COOKING:
+            return None  # resting or done, the meat is off: the grill is no longer its business
         if self._falling_from is not None:
             return "low"
         if not self._grill_ready:
@@ -368,6 +383,9 @@ class Cook:
                 return self.pull_temp
             if stage.until_value == REF_TARGET:
                 return self.target
+            relative = relative_reference(stage.until_value)
+            if relative is not None:  # "target-10": so far short of the target or the pull
+                return (self.pull_temp if relative[0] == REF_PULL else self.target) - relative[1]
             return float(stage.until_value)  # type: ignore[arg-type]
         if stage.until_kind == UNTIL_GRILL:
             return float(stage.until_value)  # type: ignore[arg-type]
@@ -396,7 +414,8 @@ class Cook:
         else:
             minutes = max(round(left / 60), 1)
             time_left = f"{minutes} min" if minutes < 90 else f"{minutes // 60} h {minutes % 60:02d} min"
-        meat = f"{self._t(self.meat)}°" if self.meat is not None and not self.probe_lost else None
+        seen = self.meat is not None and not self.probe_lost and not self.probe_out
+        meat = f"{self._t(self.meat)}°" if seen else None
         if self.status == CookStatus.RESTING:
             parts = [f"Resting, {time_left} left" if time_left else "Resting"]
             if meat:
@@ -466,7 +485,11 @@ class Cook:
         self.turned = False
         self._quiet_stage = False
         self._timed_progress = 0.0
-        self._below_pit_since = None
+        self.probe_out = False
+        self._meat_recent = []
+        self._peak = None
+        self._peak_at = None
+        self._meat_low_at = None
         self.start_meat = None
         self.max_meat = None
         self.meat_seen_at = None
@@ -528,6 +551,8 @@ class Cook:
         self.off_heat_since = None
         self._trend_since = now
         self._falling_from = None
+        self.probe_out = False
+        self._meat_recent = []
         return self._enter_stage(index, now, resumed=True)
 
     def set_target(self, target: float) -> None:
@@ -585,11 +610,16 @@ class Cook:
         self._near = near
         if meat is not None:
             self.meat = meat
+        # At its temperature, resting or done: watch for the probe leaving the meat.
+        pulled: float | None = None
+        if self.expects_meat and (self.awaiting_pull or self.status in (CookStatus.RESTING, CookStatus.DONE)):
+            pulled = self._track_pulled(now, meat)
         if not self.active:
             return []
 
         events: list[CookEvent] = []
         events.extend(self._track_probe(now, meat))
+        self._track_probe_in(now, meat)
 
         sampled = False
         if not self.samples or now - self.samples[-1][0] >= SAMPLE_SECONDS:
@@ -605,6 +635,12 @@ class Cook:
             if self.off_heat_since is not None:
                 back, given_up = self._track_off_heat(now, near, stage)
                 events.extend(back)
+                if back and stage.until_kind == UNTIL_GRILL:
+                    # Waiting for the grill to heat up, and the meat is back on it: the cook has
+                    # decided it is hot enough. The stage's own text would only repeat that.
+                    self._quiet_stage = True
+                    events.extend(self._advance(now))
+                    return events
                 if given_up:
                     since = self.off_heat_since
                     events.extend(self._advance(now, since=max(since, self.stage_started_at or since)))
@@ -638,13 +674,27 @@ class Cook:
                     self._off_min = near
                     self._back_count = 0
                     self._grill_out_since = None
-                else:
-                    self._track_wrap(now, grill)
         elif self.status == CookStatus.RESTING:
             resumed = self._track_rest_return(now, near)
             if resumed:
                 events.extend(resumed)
                 return events
+
+        if self.awaiting_pull and pulled is not None:
+            # At temperature and the meat reading has let go: the probe is out, or the meat is
+            # off and cooling. Either way the cooking is over, timed from when it began.
+            at = self._peak if self._peak is not None else self.meat
+            what = "probe out of the meat" if self.probe_out else "off the heat"
+            events.append(
+                CookEvent(
+                    EVENT_OFF_HEAT,
+                    f"{self.name}: {what} at {self._t(at)}°" if at is not None else f"{self.name}: {what}",
+                    notify=False,
+                    data={"temperature": at, "finished": True, "probe_out": self.probe_out},
+                )
+            )
+            events.extend(self._advance(now, since=max(pulled, self.stage_started_at or pulled)))
+            return events
 
         if self.awaiting_pull and self.probe_lost and near is None:
             # At temperature and the probe has gone quiet: it came off with the probe pulled out.
@@ -679,7 +729,7 @@ class Cook:
             self.meat_seen_at = now
             if self.start_meat is None:
                 self.start_meat = meat
-            if self.max_meat is None or meat > self.max_meat:
+            if not self.probe_out and (self.max_meat is None or meat > self.max_meat):
                 self.max_meat = meat
             if self.probe_lost:
                 self.probe_lost = False
@@ -690,6 +740,52 @@ class Cook:
             self.probe_lost = True
             return [CookEvent(EVENT_PROBE_LOST, f"{self.name}: no reading from the meat probe")]
         return []
+
+    def _track_probe_in(self, now: float, meat: float | None) -> None:
+        """A probe that cannot show the meat going on, started before it was in the meat.
+
+        Meat on a grill only gets warmer. A reading under where the cook began is the probe
+        going from the air into the meat: progress, the turn and the estimate run from there.
+        """
+        if self.sees_meat or self.awaiting_pull or self.status != CookStatus.COOKING:
+            return
+        if meat is None or self.start_meat is None or meat >= self.start_meat:
+            return
+        self.start_meat = meat
+        self._meat_low_at = now
+
+    def _track_pulled(self, now: float, meat: float | None) -> float | None:
+        """Has the probe left the meat, or the meat the heat? Returns since when, or None.
+
+        A change of degrees within a minute is the probe pulled out: `probe_out` is set, and
+        the reading is not the meat's from then on. A reading that sinks well under its peak
+        is meat that is off the heat and cooling with the probe still in it.
+        """
+        if meat is None:
+            return None
+        recent = [item for item in self._meat_recent if now - item[0] <= PULLED_WINDOW_SECONDS]
+        since: float | None = None
+        if recent and not self.probe_out:
+            high = max(recent, key=lambda item: (item[1], item[0]))  # the latest of the highest
+            low = min(recent, key=lambda item: (item[1], -item[0]))
+            if high[1] - meat >= PULLED_FALL:
+                since = high[0]
+            elif meat - low[1] >= PULLED_JUMP:
+                since = low[0]
+        recent.append((now, meat))
+        self._meat_recent = recent
+        if since is not None:
+            self.probe_out = True
+            return since
+        if self.probe_out:
+            return None
+        if self._peak is None or meat >= self._peak:
+            self._peak, self._peak_at = meat, now
+        elif meat >= self._peak - PEAK_NEAR:
+            self._peak_at = now
+        elif self._peak - meat >= PEAK_FALL:
+            return self._peak_at
+        return None
 
     def _track_on_heat(self, now: float, grill: float | None) -> list[CookEvent]:
         """See the meat go on the grill, from the grill reading of a probe that goes with it."""
@@ -822,18 +918,6 @@ class Cook:
                 self._near_fall.clear()
         return events, off_since
 
-    def _track_wrap(self, now: float, grill: float | None) -> None:
-        """Beside a pit probe: the meat probe's ambient well under the pit for a while is a wrap."""
-        if self.ambient is None or grill is None or self.on_heat_at is None or self.covered_since is not None:
-            self._below_pit_since = None
-            return
-        if self.ambient > grill - WRAP_BELOW_PIT:
-            self._below_pit_since = None
-        elif self._below_pit_since is None:
-            self._below_pit_since = now
-        elif now - self._below_pit_since >= WRAP_SECONDS:
-            self.covered_since = self._below_pit_since
-
     def _check_turn(self, now: float, stage: Stage) -> list[CookEvent]:
         """Time to turn the meat over, for a recipe that asks for it.
 
@@ -951,9 +1035,12 @@ class Cook:
         if self.awaiting_pull:
             return False
         if self._pull_stage(stage):
-            # With a probe that shows the meat coming off, the next stage waits for that
-            # (or for Next stage) instead of assuming it happened the moment it was due.
-            self.awaiting_pull = self.sees_meat and self._near is not None
+            # The next stage waits for the meat to be seen coming off (or for Next stage)
+            # instead of assuming it happened the moment it was due. A probe with an ambient
+            # sensor shows it there; any probe shows it when it is pulled out of the meat.
+            self.awaiting_pull = True
+            self._meat_recent = [(now, reading)]
+            self._peak, self._peak_at = reading, now
             events.append(
                 CookEvent(
                     EVENT_TARGET,
@@ -976,6 +1063,7 @@ class Cook:
         self.stage_index = index
         self.stage_started_at = since if since is not None else now
         self.awaiting_pull = False
+        self._peak = self._peak_at = None
         self._clear_lid()
         self._rest_min = None
         self._back_count = 0
@@ -1159,7 +1247,7 @@ class Cook:
             samples = [(s[0], s[1], None) for s in self.samples if s[0] >= self.covered_since]
             estimate = estimate_remaining(samples, self.pull_temp, now)
         else:
-            since = self.on_heat_at if self.on_heat_at is not None else 0.0
+            since = self.on_heat_at if self.on_heat_at is not None else (self._meat_low_at or 0.0)
             samples = [s for s in self.samples if s[0] >= since] if since else self.samples
             estimate = estimate_remaining(samples, self.pull_temp, now)
         self.estimate = estimate
@@ -1296,6 +1384,9 @@ class Cook:
             "grill_ready": self._grill_ready,
             "grill_band_since": self._grill_band_since,
             "awaiting_pull": self.awaiting_pull,
+            "probe_out": self.probe_out,
+            "pull_peak": [self._peak, self._peak_at] if self._peak is not None else None,
+            "meat_low_at": self._meat_low_at,
             "on_heat_at": self.on_heat_at,
             "grill_min": self._grill_min,
             "lid": [self._lid.ref, self._lid.since, self._lid.low] if self._lid.open else None,
@@ -1354,6 +1445,11 @@ class Cook:
         # Saved by a version that did not keep this: the stage start is close enough.
         cook._grill_band_since = data.get("grill_band_since", cook.stage_started_at)
         cook.awaiting_pull = bool(data.get("awaiting_pull", False))
+        cook.probe_out = bool(data.get("probe_out", False))
+        peak = data.get("pull_peak")
+        if peak and len(peak) == 2:
+            cook._peak, cook._peak_at = peak
+        cook._meat_low_at = data.get("meat_low_at")
         # A cook saved by a version that did not watch for this is taken as already on.
         cook.on_heat_at = data["on_heat_at"] if "on_heat_at" in data else cook.started_at
         cook._grill_min = data.get("grill_min")

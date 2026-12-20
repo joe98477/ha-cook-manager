@@ -32,7 +32,7 @@ A recipe is a plain mapping (loaded from YAML by the caller):
         until: {minutes: 60}
 
 `until` takes exactly one of:
-    meat_temp: <number> | target | pull
+    meat_temp: <number> | target | pull | target - <number> | pull - <number>
     grill_temp: <number>      (grill reaches this, e.g. a preheat stage)
     minutes: <number>         (time in the stage)
     manual: true              (wait for "next stage")
@@ -40,6 +40,7 @@ A recipe is a plain mapping (loaded from YAML by the caller):
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -51,6 +52,15 @@ UNTIL_KINDS = (UNTIL_MEAT, UNTIL_GRILL, UNTIL_MINUTES, UNTIL_MANUAL)
 
 REF_TARGET = "target"
 REF_PULL = "pull"
+_RELATIVE = re.compile(r"^(target|pull)\s*-\s*(\d+(?:\.\d+)?)$")
+
+
+def relative_reference(value: Any) -> tuple[str, float] | None:
+    """'target - 10' -> ('target', 10.0): so many degrees short of the target or the pull."""
+    if not isinstance(value, str):
+        return None
+    match = _RELATIVE.match(value.strip().lower())
+    return (match.group(1), float(match.group(2))) if match else None
 
 
 class RecipeError(ValueError):
@@ -155,6 +165,9 @@ def _parse_stage(raw: Any, index: int) -> Stage:
         until_value: float | str | None = None
     elif kind == UNTIL_MEAT and value in (REF_TARGET, REF_PULL):
         until_value = value
+    elif kind == UNTIL_MEAT and relative_reference(value) is not None:
+        reference, short = relative_reference(value)  # type: ignore[misc]
+        until_value = f"{reference}-{short:g}"
     else:
         until_value = _number(value, f"stage '{stage_id}' until {kind}")
         if kind == UNTIL_MINUTES and until_value <= 0:

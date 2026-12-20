@@ -411,6 +411,7 @@ class CookManagerBase extends HTMLElement {
     if (state === "done") [what, tone] = ["Ready", "good"];
     else if (a.probe_lost) [what, tone] = ["No reading from the probe", "bad"];
     else if (state === "resting") what = remaining !== null ? `Resting · ${duration(remaining)} left` : "Resting";
+    else if (a.awaiting_pull) [what, tone] = ["At temperature · take it off", "good"];
     else if (a.timed) what = `By the clock${about}${meat !== null ? ` · meat ${deg(meat)}` : ""}`;
     else if (a.stalled) what = "In the stall";
     else if (a.waiting) what = "Waiting for the meat to go on";
@@ -420,6 +421,9 @@ class CookManagerBase extends HTMLElement {
     if (!quietGrill && !tone && ["low", "high"].includes(a.grill_state)) [what, tone] = [`Grill ${a.grill_state} · ${what}`, "bad"];
     const icon = state === "done" ? "mdi:check" : state === "resting" ? "mdi:timer-sand" : a.timed ? "mdi:timer-outline" : "mdi:grill";
     let figure = `<div class="t">${deg(meat)}</div>${state === "cooking" && pull !== null ? `<div class="of">of ${deg(pull)}</div>` : ""}`;
+    // The probe is out of the meat: what it reads is not shown; the peak is what is known.
+    const peak = a.probe_out ? this._temp(num(a.max_temperature)) : null;
+    if (peak !== null && state !== "cooking") figure = `<div class="t">${deg(peak)}</div><div class="of">peak</div>`;
     if (a.timed && meat === null) {
       figure = state === "done" ? "" : `<div class="t">${remaining !== null ? Math.ceil(remaining) : "--"}<small>min</small></div><div class="of">left</div>`;
     }
@@ -521,7 +525,7 @@ class CookManagerCookCard extends CookManagerBase {
     const parts = Object.values(ids).map((id) => {
       const s = this._state(id);
       const a = s ? s.attributes : null;
-      return s ? [s.state, a.options, a.stage, a.grill_state, a.stalled, a.probe_lost, a.lid_open, a.awaiting_pull, a.waiting, a.off_heat, a.meat_ambient, a.wrapped, a.turned, a.cook_name, a.target, a.notify, a.notify_summary, a.notify_choices, a.alerts, a.pit, a.pit_name, a.timed, a.minutes, a.turn_reminder, a.recipe_grill, a.claimed] : null;
+      return s ? [s.state, a.options, a.stage, a.grill_state, a.stalled, a.probe_lost, a.lid_open, a.awaiting_pull, a.probe_out, a.max_temperature, a.waiting, a.off_heat, a.meat_ambient, a.wrapped, a.turned, a.cook_name, a.target, a.notify, a.notify_summary, a.notify_choices, a.alerts, a.pit, a.pit_name, a.timed, a.minutes, a.turn_reminder, a.recipe_grill, a.claimed] : null;
     });
     return JSON.stringify([parts, this._history ? this._history.stamp : 0, this._settings, this._error || ""]);
   }
@@ -772,8 +776,11 @@ class CookManagerCookCard extends CookManagerBase {
     if (state === "cooking" && target !== null && pull !== null && Math.round(target) !== Math.round(pull)) under += ` · ${deg(target)} after rest`;
     if (state === "resting") under = "off the heat";
     if (state === "done") under = a.max_temperature ? `peaked at ${deg(this._temp(num(a.max_temperature)))}` : "ready";
+    // The probe is out of the meat: what it reads is not shown; the peak is what is known.
+    const peak = a.probe_out && state !== "cooking" ? this._temp(num(a.max_temperature)) : null;
+    if (peak !== null) under = "peak · probe out";
     const fraction = state === "cooking" ? (progress ?? 0) / 100 : 1;
-    let centre = `<div class="cap">${state === "resting" ? "Resting" : "Meat"}</div><div class="big">${deg(meat)}</div><div class="under">${under}</div>`;
+    let centre = `<div class="cap">${state === "resting" ? "Resting" : "Meat"}</div><div class="big">${deg(peak ?? meat)}</div><div class="under">${under}</div>`;
     if (timed) {
       // By the clock: the dial counts the minutes down. A probe, if there is one, is only shown.
       const left = state === "done" ? 0 : remaining;
@@ -788,7 +795,7 @@ class CookManagerCookCard extends CookManagerBase {
 
     const banners = [];
     if (state === "done") banners.push(`<div class="banner done"><ha-icon icon="mdi:check-circle"></ha-icon>${esc(name)} is ready.</div>`);
-    if (a.awaiting_pull) banners.push(`<div class="banner done"><ha-icon icon="mdi:fire-off"></ha-icon>At temperature. Take it off; the rest starts when it leaves the heat.</div>`);
+    if (a.awaiting_pull) banners.push(`<div class="banner done"><ha-icon icon="mdi:fire-off"></ha-icon>At temperature. Take it off; the rest starts when it leaves the heat or the probe is pulled out.</div>`);
     if (a.probe_lost) banners.push(`<div class="banner bad"><ha-icon icon="mdi:alert"></ha-icon>No reading from the meat probe.</div>`);
     if (a.waiting && !timed) banners.push(`<div class="banner note">Ready. The time estimate starts when the meat goes on the grill.</div>`);
     if (a.off_heat) banners.push(`<div class="banner note">Off the grill. The cook carries on when it goes back on; press Next stage if it is finished.</div>`);
@@ -811,7 +818,7 @@ class CookManagerCookCard extends CookManagerBase {
       : `<div class="stats">
         ${grillStat}
         <div class="stat"><div class="l">${timeLabel}</div><div class="v">${state === "done" ? "0 min" : duration(remaining)}</div>
-          <div class="s">${clock(finish) && remaining !== null ? `about ${clock(finish)}` : a.stalled ? "stalled" : state === "done" ? "finished" : a.waiting ? "not on the grill yet" : a.off_heat ? "off the grill" : "working it out"}</div></div>
+          <div class="s">${clock(finish) && remaining !== null ? `about ${clock(finish)}` : a.stalled ? "stalled" : state === "done" ? "finished" : a.awaiting_pull ? "at temperature" : state === "resting" ? "resting" : a.waiting ? "not on the grill yet" : a.off_heat ? "off the grill" : "working it out"}</div></div>
         <div class="stat"><div class="l">Rate</div><div class="v">${a.rate_per_hour !== null && a.rate_per_hour !== undefined ? `${a.rate_per_hour > 0 ? "+" : ""}${Math.round(a.rate_per_hour)}°` : "--"}</div>
           <div class="s">per hour</div></div>
       </div>`;
@@ -900,7 +907,7 @@ class CookManagerPitCard extends CookManagerBase {
     const slots = this._slots.map((slot) => {
       const a = slot.status.attributes;
       return [slot.n, slot.status.state, a.cook_name, a.recipe, a.pit, a.claimed, a.started_by, a.started_by_user, a.timed, a.minutes,
-        a.probe_lost, a.stalled, a.waiting, a.off_heat, a.grill_state, a.pull_temperature,
+        a.probe_lost, a.stalled, a.waiting, a.off_heat, a.grill_state, a.pull_temperature, a.awaiting_pull, a.probe_out, a.max_temperature,
         ...["temperature", "time_remaining", "finish_time", "progress"].map((key) => this._state(slot.ids[key])?.state)];
     });
     return JSON.stringify([pits, slots, this._open, this._setup, this._mine, this._error, me]);
@@ -1010,9 +1017,11 @@ class CookManagerPitCard extends CookManagerBase {
     const target = num(this._state(ids.pit_target)?.state);
     const cooking = this._slots.filter((slot) => slot.status.attributes.pit === pit.id && slot.status.state === "cooking");
     const hasProbe = Boolean(a.probe);
-    let pill = { off: ["", "Off"], heating: ["hot", "Heating"], ready: ["done", "Ready"], low: ["bad", "Low"], high: ["bad", "High"] }[state] || ["", state];
-    if (lit && a.lid_open) pill = ["rest", "Lid open"];
-    if (lit && !hasProbe) pill = ["hot", "Lit"];
+    // Idle: lit, with its cooks over. It is still read; nothing is sent about it.
+    const idle = state === "idle";
+    let pill = { off: ["", "Off"], heating: ["hot", "Heating"], ready: ["done", "Ready"], low: ["bad", "Low"], high: ["bad", "High"], idle: ["rest", "Nothing on"] }[state] || ["", state];
+    if (lit && !idle && a.lid_open) pill = ["rest", "Lid open"];
+    if (lit && !idle && !hasProbe) pill = ["hot", "Lit"];
 
     const about = [a.probe_name ? `${a.probe_name}${!lit && temp !== null ? ` at ${deg(temp)}` : ""}` : "No pit probe"];
     if (a.controller_name) about.push(lit ? `${a.controller_name} holds it` : a.controller_name);
@@ -1023,6 +1032,7 @@ class CookManagerPitCard extends CookManagerBase {
     if (lit && !hasProbe) banners.push(`<div class="banner note">No pit probe chosen. Pick one under the cog to watch the temperature; cooks with a wireless probe watch their own.</div>`);
     else if (lit && temp === null) banners.push(`<div class="banner bad"><ha-icon icon="mdi:alert"></ha-icon>No reading from the pit probe.</div>`);
     else if (lit && a.falling) banners.push(`<div class="banner bad"><ha-icon icon="mdi:fire-alert"></ha-icon>The pit is losing heat. Check the fuel.</div>`);
+    if (idle) banners.push(`<div class="banner note">Nothing is cooking in it${clock(a.idle_since) ? ` since ${clock(a.idle_since)}` : ""}, so no alerts are sent. It goes out by itself once it has cooled.</div>`);
 
     const setup = `<div class="grid2">
         ${this._select("pit_probe", ids.pit_probe, "Pit probe", !lit && temp !== null ? deg(temp) : "")}
@@ -1033,7 +1043,7 @@ class CookManagerPitCard extends CookManagerBase {
     const warn = ["low", "high"].includes(state);
     const stats = `<div class="stats">
         <div class="stat${warn ? " warn" : ""}"><div class="l">Pit</div><div class="v">${deg(temp)}</div>
-          <div class="s">${target !== null ? `target ${deg(target)}` : ""}${a.lid_open ? " · lid open" : warn ? ` · ${state}` : ""}</div></div>
+          <div class="s">${target !== null ? `target ${deg(target)}` : ""}${a.lid_open && !idle ? " · lid open" : warn ? ` · ${state}` : ""}</div></div>
         ${a.controller
           ? `<div class="stat"><div class="l">Fan</div><div class="v">${fan !== null ? `${Math.round(fan)} %` : "--"}</div><div class="s">${esc(a.controller_name || "")}</div></div>`
           : `<div class="stat"><div class="l">Lit</div><div class="v">${since !== null ? duration(since) : "--"}</div><div class="s">no controller</div></div>`}
@@ -1052,6 +1062,7 @@ class CookManagerPitCard extends CookManagerBase {
       ${this._rows(pit.id, hasProbe)}
       <div class="actions">
         ${lit ? "" : `<button class="btn go" data-act="light:${esc(pit.id)}"><ha-icon icon="mdi:fire"></ha-icon>Light the pit</button>`}
+        ${idle ? `<button class="btn" data-act="light:${esc(pit.id)}"><ha-icon icon="mdi:bell-ring-outline"></ha-icon>Watch it again</button>` : ""}
         <button class="btn" data-act="add:${esc(pit.id)}"><ha-icon icon="mdi:plus"></ha-icon>Add a cook</button>
         ${lit && !cooking.length ? `<button class="btn stop slim" data-act="out:${esc(pit.id)}"><ha-icon icon="mdi:fire-off"></ha-icon>Put out</button>` : ""}
       </div>
@@ -1230,13 +1241,13 @@ class CookManagerSummaryCard extends CookManagerBase {
       const temp = num(this._state(pit.ids.pit_temperature)?.state);
       const target = num(this._state(pit.ids.pit_target)?.state);
       const bad = ["low", "high"].includes(state) || a.falling;
-      const says = state === "off" ? "not lit" : a.lid_open ? "lid open" : a.falling ? "losing heat" : state;
+      const says = state === "off" ? "not lit" : state === "idle" ? "nothing on" : a.lid_open ? "lid open" : a.falling ? "losing heat" : state;
       const figure = temp !== null ? `${deg(temp)}${state !== "off" && target !== null ? ` of ${deg(target)}` : ""} · ` : "";
       parts.push(`<div class="pitline"><span>${esc(pit.name)}</span><b class="${bad ? "bad" : ""}">${esc(figure + says)}</b></div>`);
       const cooks = this._active.filter((slot) => slot.status.attributes.pit === pit.id);
       parts.push(cooks.length
         ? cooks.map((slot) => this._cookRow(slot, { quietGrill: Boolean(a.probe) })).join("")
-        : `<div class="row"><div class="mid"><div class="what">Lit, nothing on yet</div></div></div>`);
+        : `<div class="row"><div class="mid"><div class="what">${state === "idle" ? "Lit, the cooks are over" : "Lit, nothing on yet"}</div></div></div>`);
     }
     const loose = this._active.filter((slot) => !this._lit.some((pit) => pit.id === slot.status.attributes.pit));
     if (loose.length) {

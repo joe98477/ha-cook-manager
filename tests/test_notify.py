@@ -61,6 +61,10 @@ async def reach_target(hass: HomeAssistant, manager, clock: dict) -> None:
         clock["now"] += 15
         hass.states.async_set("sensor.probe_a", "71", TEMP)
         await manager._async_tick()
+    # At its temperature the cook waits for the meat to come off: the probe is pulled out.
+    clock["now"] += 15
+    hass.states.async_set("sensor.probe_a", "24", TEMP)
+    await manager._async_tick()
     await hass.async_block_till_done()
 
 
@@ -87,7 +91,7 @@ async def test_alerts_go_to_whoever_started_the_cook(hass: HomeAssistant) -> Non
         await reach_target(hass, manager, clock)
 
         assert calls["joe"] == [] and calls["house"] == []
-        # No recipe, so no rest: "reached" is followed at once by "done", on the same notification.
+        # No recipe, so no rest: "reached", then "done" once it is off, on the same notification.
         reached, done = (call.data for call in calls["zach"][-2:])
         assert done["message"] == "Done" and done["data"]["tag"] == "cook_manager_1"
         assert reached["title"] == "🔥 Chicken"  # no recipe: the general icon

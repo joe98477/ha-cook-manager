@@ -94,6 +94,11 @@ from .engine import (
 from .engine.cook import EVENT_DONE, EVENT_STAGE, EVENT_STOPPED
 from .ikamand import Ikamand
 
+try:  # a difference between two temperatures: no 32 to take off for Fahrenheit
+    from homeassistant.util.unit_conversion import TemperatureDeltaConverter
+except ImportError:  # Home Assistant before the converter was split off
+    TemperatureDeltaConverter = None  # type: ignore[assignment,misc]
+
 NOTIFICATION_CLEARED = "mobile_app_notification_cleared"
 NOTICE_SECONDS = 5 * 60
 NOTICE_SECONDS_NEAR = 60
@@ -103,6 +108,10 @@ _LOGGER = logging.getLogger(__name__)
 
 _TEMP_UNITS = (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT, UnitOfTemperature.KELVIN)
 _CLAIM_SECONDS = 300.0  # a slot taken this recently is not handed to someone else
+# A finished cook leaves its slot by itself: this long after it was done once its probe is out
+# of the meat (pulled, docked, switched off, or there was none), and after this long regardless.
+DONE_CLEAR_SECONDS = 30 * 60
+DONE_CLEAR_LIMIT = 6 * 3600
 _MIN_HISTORY_SECONDS = 300
 _PROBE_NUMBER = re.compile(r"probe_?(\d+)")
 
@@ -453,9 +462,10 @@ class CookManager:
         )
 
     def _display_delta(self, celsius: float) -> float:
-        return TemperatureConverter.convert_interval(
-            celsius, UnitOfTemperature.CELSIUS, self.hass.config.units.temperature_unit
-        )
+        unit = self.hass.config.units.temperature_unit
+        if TemperatureDeltaConverter is not None:
+            return TemperatureDeltaConverter.convert(celsius, UnitOfTemperature.CELSIUS, unit)
+        return TemperatureConverter.convert_interval(celsius, UnitOfTemperature.CELSIUS, unit)
 
     def ikamand_for(self, source: str | None) -> Ikamand | None:
         """The iKamand behind a built-in probe or controller id."""
@@ -1000,8 +1010,15 @@ class CookManager:
         self._changed()
 
     async def async_light_pit(self, pit: Pit, user_id: str | None = None) -> None:
-        """Start watching a pit: its controller is handed the target and its alerts are sent."""
-        if pit.active:
+        """Start watching a pit: its controller is handed the target and its alerts are sent.
+
+        A pit that is lit and idle, its cooks over, is watched afresh.
+        """
+        if pit.watch is not None:
+            if pit.watch.idle:
+                pit.watch.wake(time.time())
+                self._fire_pit(pit, "pit_lit", f"{pit.name}: in use again")
+                self._changed()
             return
         pit.started_by = user_id
         pit.watch = PitWatch(
@@ -1031,6 +1048,19 @@ class CookManager:
             self._follow_pit(slot)
         await self._async_stop_source(pit.controller, but=pit)
         self._fire_pit(pit, "pit_out", f"{pit.name}: no longer watched")
+        self._changed()
+
+    async def _async_idle_pit(self, pit: Pit) -> None:
+        """The last cook on the pit's grill is over: it stays lit, and its alerts stop.
+
+        The meat may go back on (a sear after a rest), so the fire and its controller are left
+        alone. It goes out by hand, when it has cooled, or after a couple of hours.
+        """
+        if pit.watch is None or pit.watch.idle:
+            return
+        await self._async_clear_pit_notification(pit)
+        pit.watch.rest(time.time())
+        self._fire_pit(pit, "pit_idle", f"{pit.name}: nothing on, no more alerts")
         self._changed()
 
     def _fire_pit(self, pit: Pit, event_type: str, message: str, data: dict[str, Any] | None = None) -> None:
@@ -1188,9 +1218,8 @@ class CookManager:
         any_active = False
         for slot in self.slots:
             cook = slot.cook
-            if cook is None or not cook.active:
+            if cook is None or cook.status == CookStatus.IDLE:
                 continue
-            any_active = True
             events = cook.update(
                 now,
                 self.reading(slot.probe),
@@ -1198,6 +1227,11 @@ class CookManager:
                 self.controller_reading(slot.controller),
                 self.reading(self.meat_ambient(slot)),
             )
+            if cook.status == CookStatus.DONE and not events:
+                if self._finished_with(slot, cook, now):
+                    await self.async_stop(slot)  # served and cleared away: the slot is free
+                continue
+            any_active = True
             if events:
                 await self._async_handle_events(slot, events)
             await self._async_refresh_notification(slot, now)
@@ -1208,9 +1242,20 @@ class CookManager:
             events = pit.watch.update(now, self.reading(pit.probe), self.controller_reading(pit.controller))
             if events:
                 await self._async_handle_pit_events(pit, events)
+            if pit.watch.spent(now) and not self.pit_slots(pit, cooking=True):
+                await self.async_stop_pit(pit)  # cold, or left idle: the fire is over
         if any_active:
             self._schedule_save()
         self._notify_entities()
+
+    def _finished_with(self, slot: Slot, cook: Cook, now: float) -> bool:
+        """A done cook that can leave its slot: its probe is out of the meat, or it is long over."""
+        since = now - (cook.finished_at if cook.finished_at is not None else now)
+        if since >= DONE_CLEAR_LIMIT:
+            return True
+        if since < DONE_CLEAR_SECONDS:
+            return False
+        return slot.probe is None or cook.probe_out or self.reading(slot.probe) is None
 
     async def _async_handle_events(self, slot: Slot, events: list[CookEvent]) -> None:
         cook = slot.cook
@@ -1232,11 +1277,18 @@ class CookManager:
                 await self.async_light_pit(pit, slot.started_by)  # cooking again after a rest
                 self._follow_pit(slot)
             if pit is not None and event.type == EVENT_STAGE and event.data.get("grill_temp") is not None:
-                # One pit, one temperature. A recipe stage moves it only while this is the
-                # one cook in the pit; beside other cooks the pit stays as it was set.
+                # One pit, one temperature. A recipe stage moves it while this is the one cook
+                # in the pit. Beside other cooks the pit stays as it was set, unless this cook
+                # is moving on to a stage the others are at already and that asks for the same
+                # (two fillets going on to their sear).
+                wanted = float(event.data["grill_temp"])
                 others = [other for other in self.pit_slots(pit, cooking=True) if other is not slot]
-                if not others:
-                    await self.async_set_pit_target(pit, float(event.data["grill_temp"]))
+                agreed = bool(event.data.get("stage_index")) and all(
+                    other.cook is not None and other.cook.stage is not None and other.cook.stage.grill_temp == wanted
+                    for other in others
+                )
+                if not others or agreed:
+                    await self.async_set_pit_target(pit, wanted)
                 self._follow_pit(slot)
             elif event.type == EVENT_STAGE and event.data.get("grill_temp") is not None:
                 slot.grill_target = float(event.data["grill_temp"])
@@ -1617,14 +1669,14 @@ class CookManager:
     async def _async_release_controller(self, slot: Slot) -> None:
         """The meat is off: let the controller go unless another cook still needs it.
 
-        In a pit, the pit goes with its last cook: it is no longer watched and its controller
-        is let go. Lighting it again, or starting another cook in it, brings it back.
+        In a pit the controller is the pit's, and the pit stays lit after its last cook: it
+        goes idle, and out when it is put out, has cooled or has been idle for long enough.
         """
         pit = self.pit_of(slot)
         if pit is None:
             await self._async_stop_source(slot.controller, but_slot=slot)
         elif pit.active and not [other for other in self.pit_slots(pit, cooking=True) if other is not slot]:
-            await self.async_stop_pit(pit, force=True)
+            await self._async_idle_pit(pit)
 
     # ----- summaries for the hub entities ---------------------------------
 

@@ -132,7 +132,8 @@
           "heating": "Heating",
           "ready": "Ready",
           "low": "Low",
-          "high": "High"
+          "high": "High",
+          "idle": "Nothing on"
         }
       },
       "pit_temperature": {
