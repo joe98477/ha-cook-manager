@@ -94,7 +94,12 @@ async def tick(hass: HomeAssistant, manager, clock: dict, seconds: float = 15, t
 
 
 def pit_alerts(calls: list) -> list[dict]:
-    return [call.data for call in calls if call.data.get("data", {}).get("tag", "").startswith("cook_manager_pit_")]
+    return [
+        call.data
+        for call in calls
+        if call.data.get("data", {}).get("tag", "").startswith("cook_manager_pit_")
+        and call.data["message"] != "clear_notification"
+    ]
 
 
 def cook_alerts(calls: list, slot: int) -> list[dict]:
@@ -286,14 +291,202 @@ async def test_two_cooks_in_one_pit_share_its_probe_target_and_alerts(hass: Home
         await hass.async_block_till_done()
         assert barrel.active
 
-        # One cook comes off: the pit stays lit for the other. The last one takes the pit with it.
+        # One cook comes off: the pit is watched on for the other.
         await hass.services.async_call(DOMAIN, "stop_cook", {"slot": 1}, blocking=True)
         await hass.async_block_till_done()
-        assert barrel.active and hass.states.get("sensor.barrel_smoker").state != "off"
+        assert barrel.active and hass.states.get("sensor.barrel_smoker").state not in ("off", "idle")
+        # The last one comes off: the pit stays lit and goes idle. Its alert leaves the phones.
         await hass.services.async_call(DOMAIN, "stop_cook", {"slot": 2}, blocking=True)
         await hass.async_block_till_done()
+        assert barrel.active and hass.states.get("sensor.barrel_smoker").state == "idle"
+        assert hass.states.get("switch.barrel_smoker_lit").state == "on"
+        assert hass.states.get("sensor.barrel_smoker").attributes["idle_since"] is not None
+        cleared = {"message": "clear_notification", "data": {"tag": "cook_manager_pit_barrel_smoker"}}
+        for person in ("zach", "joe"):
+            assert cleared in [call.data for call in calls[person]], person
+
+
+async def test_a_pit_stays_lit_after_its_last_cook_and_goes_out_when_it_cools(hass: HomeAssistant) -> None:
+    """19 December: the barrel went out as the fillets came off to rest, then seared them at 247."""
+    entry, calls = await setup(hass)
+    manager = entry.runtime_data
+    barrel = manager.pits[BARREL]
+    events = []
+    hass.bus.async_listen(EVENT_COOK, lambda event: events.append(event.data))
+    clock = {"now": 1_000_000.0}
+    first, second = clocked(clock)
+
+    def kinds() -> list[str]:
+        return [event["type"] for event in events if event.get("pit") == BARREL]
+
+    with first, second:
+        manager.set_pit_probe(barrel, WIRED[0])
+        await manager.async_set_pit_target(barrel, 150.0)
+        read(hass, WIRED[0], 152)
+        await manager.async_light_pit(barrel, "user-zach")
+        await tick(hass, manager, clock, 15, 8)
+        assert hass.states.get("sensor.barrel_smoker").state == "ready"
+        await hass.services.async_call(
+            DOMAIN,
+            "start_cook",
+            {"slot": 1, "name": "Fillet", "pit": "Barrel smoker", "probe": WIRED[1], "recipe": "beef_roast"},
+            blocking=True,
+            context=Context(user_id="user-zach"),
+        )
+        read(hass, WIRED[1], 54)
+        await tick(hass, manager, clock, 15, 4)
+        assert hass.states.get("sensor.cook_1").attributes["awaiting_pull"] is True
+        # At its temperature and still on: the pit is watched as before.
+        assert hass.states.get("sensor.barrel_smoker").state == "ready"
+
+        # Probe out, fillet off to rest: the pit is still lit, and quiet from here.
+        read(hass, WIRED[1], 30)
+        await tick(hass, manager, clock)
+        assert hass.states.get("sensor.cook_1").state == "resting"
+        assert barrel.active and hass.states.get("sensor.barrel_smoker").state == "idle"
+        assert "pit_idle" in kinds() and "pit_out" not in kinds()
+        cleared = {"message": "clear_notification", "data": {"tag": "cook_manager_pit_barrel_smoker"}}
+        assert cleared in [call.data for call in calls["zach"]]
+        # A lit pit with nothing cooking in it is not offered "Light the pit"; it can be put out.
+        assert hass.states.get("switch.barrel_smoker_lit").state == "on"
+
+        # The grate goes in and the vents open for the sear: 247 against a target of 150.
+        calls["zach"].clear()
+        read(hass, WIRED[0], 247)
+        await tick(hass, manager, clock, 15, 4 * 20)
+        assert hass.states.get("sensor.barrel_smoker").state == "idle"
+        assert hass.states.get("sensor.barrel_smoker_temperature").state == "247.0"
+        assert pit_alerts(calls["zach"]) == []
+        assert "grill_high" in kinds()  # still an event, for automations
+        # The resting fillet and, once it is done, the finished one have nothing to say about it.
+        assert hass.states.get("sensor.cook_1").attributes["grill_state"] is None
+        await tick(hass, manager, clock, 15, 4)
+        assert hass.states.get("sensor.cook_1").state == "done"
+
+        # Another cook goes on: the pit is watched afresh, heating up to its band without a
+        # "low" for where the fire happens to be.
+        read(hass, WIRED[0], 120)
+        await tick(hass, manager, clock, 15, 4 * 4)
+        assert pit_alerts(calls["zach"]) == []
+        await hass.services.async_call(
+            DOMAIN,
+            "start_cook",
+            {"slot": 2, "name": "Chicken", "pit": "Barrel smoker", "minutes": 20},
+            blocking=True,
+            context=Context(user_id="user-zach"),
+        )
+        await hass.async_block_till_done()
+        assert hass.states.get("sensor.barrel_smoker").state == "heating"
+        assert hass.states.get("sensor.barrel_smoker").attributes["idle_since"] is None
+        read(hass, WIRED[0], 151)
+        await tick(hass, manager, clock, 15, 4 * 5)
+        assert hass.states.get("sensor.barrel_smoker").state == "ready"
+        assert [alert["message"][:9] for alert in pit_alerts(calls["zach"])] == ["Grill at "]
+
+        # Stopped, and the fire left to die: nothing is sent as it falls...
+        await hass.services.async_call(DOMAIN, "stop_cook", {"slot": 2}, blocking=True)
+        calls["zach"].clear()
+        for reading in range(150, 76, -2):
+            read(hass, WIRED[0], reading)
+            await tick(hass, manager, clock, 15, 4)
+        assert hass.states.get("sensor.barrel_smoker").state == "idle"
+        assert hass.states.get("sensor.barrel_smoker").attributes["falling"] is False
+        # ...and under half its target for a quarter of an hour, it is out.
+        read(hass, WIRED[0], 70)
+        await tick(hass, manager, clock, 15, 4 * 14)
+        assert barrel.active
+        await tick(hass, manager, clock, 15, 4 * 2)
         assert not barrel.active and hass.states.get("sensor.barrel_smoker").state == "off"
         assert hass.states.get("switch.barrel_smoker_lit").state == "off"
+        assert kinds()[-1] == "pit_out"
+        assert pit_alerts(calls["zach"]) == []
+
+        # A pit that stays hot (a controller holding it) is let go after two idle hours.
+        read(hass, WIRED[0], 150)
+        await hass.services.async_call(
+            DOMAIN, "start_cook", {"slot": 2, "name": "Chicken", "pit": "Barrel smoker", "minutes": 5}, blocking=True
+        )
+        await tick(hass, manager, clock, 15, 4 * 5 + 1)
+        assert hass.states.get("sensor.cook_2").state in ("resting", "done")
+        assert hass.states.get("sensor.barrel_smoker").state == "idle"
+        await tick(hass, manager, clock, 60, 115)
+        assert barrel.active
+        await tick(hass, manager, clock, 60, 6)
+        assert not barrel.active
+
+        # Idle, and wanted again with no cook: switching it on watches it afresh.
+        await manager.async_light_pit(barrel, "user-zach")
+        await hass.services.async_call(
+            DOMAIN, "start_cook", {"slot": 2, "name": "Chicken", "pit": "Barrel smoker", "minutes": 5}, blocking=True
+        )
+        await hass.services.async_call(DOMAIN, "stop_cook", {"slot": 2}, blocking=True)
+        assert hass.states.get("sensor.barrel_smoker").state == "idle"
+        await hass.services.async_call("switch", "turn_on", {"entity_id": "switch.barrel_smoker_lit"}, blocking=True)
+        await hass.async_block_till_done()
+        assert hass.states.get("sensor.barrel_smoker").state == "heating"
+
+        # Idle survives a restart of Home Assistant.
+        await hass.services.async_call(
+            DOMAIN, "start_cook", {"slot": 2, "name": "Chicken", "pit": "Barrel smoker", "minutes": 5}, blocking=True
+        )
+        await hass.services.async_call(DOMAIN, "stop_cook", {"slot": 2}, blocking=True)
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert hass.states.get("sensor.barrel_smoker").state == "idle"
+
+
+async def test_two_fillets_in_one_pit_move_it_to_their_sear_together(hass: HomeAssistant) -> None:
+    entry, calls = await setup(hass)
+    manager = entry.runtime_data
+    barrel = manager.pits[BARREL]
+    clock = {"now": 1_000_000.0}
+    first, second = clocked(clock)
+    with first, second:
+        manager.set_pit_probe(barrel, WIRED[0])
+        read(hass, WIRED[0], 120)
+        for slot, probe in ((1, WIRED[1]), (2, WIRED[2])):
+            read(hass, probe, 20)
+            await hass.services.async_call(
+                DOMAIN,
+                "start_cook",
+                {"slot": slot, "name": f"Fillet {slot}", "pit": "Barrel smoker", "probe": probe, "recipe": "beef_roast_reverse_sear"},
+                blocking=True,
+            )
+        # The first one's slow stage set the pit; the second, starting beside it, left it be.
+        assert barrel.target == 120.0
+        stages = hass.states.get("sensor.cook_1").attributes["stages"]
+        assert stages == ["Slow cook", "Heat grill for sear", "Sear", "Rest"]
+        # Medium rare is 57: the slow stage ends ten short of it, whatever the doneness.
+        read(hass, WIRED[1], 47.5)
+        await tick(hass, manager, clock, 15, 3)
+        assert hass.states.get("sensor.cook_1_stage").state == "Heat grill for sear"
+        said = cook_alerts(calls["house"], 1) or [call.data for call in calls["house"]]
+        assert said[-1]["message"] == "Take it off and rest it while the grill heats up for the sear"
+        # The other is still on its slow stage: the pit stays at 120 for it.
+        assert barrel.target == 120.0 and manager.slots[0].cook.grill_target == 120.0
+        read(hass, WIRED[2], 47.5)
+        await tick(hass, manager, clock, 15, 3)
+        # Both are waiting for the sear now: the pit is theirs to heat up.
+        assert barrel.target == 250.0
+        assert manager.slots[0].cook.grill_target == 250.0 and manager.slots[1].cook.grill_target == 250.0
+        assert hass.states.get("sensor.barrel_smoker").state == "heating"
+        # Hot enough: sear to the pull temperature, 57 less 3, then off.
+        read(hass, WIRED[0], 232)
+        await tick(hass, manager, clock, 15, 3)
+        assert hass.states.get("sensor.cook_1_stage").state == "Sear"
+        assert hass.states.get("sensor.cook_2_stage").state == "Sear"
+        assert hass.states.get("sensor.cook_1").attributes["pull_temperature"] == 54.0
+        read(hass, WIRED[1], 54.5)
+        await tick(hass, manager, clock, 15, 3)
+        assert hass.states.get("sensor.cook_1").attributes["awaiting_pull"] is True
+        read(hass, WIRED[1], 33)
+        await tick(hass, manager, clock)
+        assert hass.states.get("sensor.cook_1").state == "resting"
+        assert hass.states.get("sensor.cook_1_time_remaining").state == "10"
+        # The second is still searing: the pit is not idle yet.
+        assert hass.states.get("sensor.barrel_smoker").state != "idle"
 
 
 async def test_cook_alerts_name_the_pit(hass: HomeAssistant) -> None:
@@ -375,8 +568,8 @@ async def test_a_cook_by_the_clock_with_no_probe(hass: HomeAssistant) -> None:
         messages = [alert["message"] for alert in cook_alerts(calls["joe"], 1)]
         assert any("min to go" in message for message in messages)
         assert any(message.startswith("Time is up, take it off") for message in messages)
-        # Resting, and the only cook in the pit: the pit is let go.
-        assert not kamado.active
+        # Resting, and the only cook in the pit: the pit stays lit, and goes quiet.
+        assert kamado.active and hass.states.get("sensor.kamado_joe").state == "idle"
 
         await tick(hass, manager, clock, 15, 4 * 5 + 1)
         assert hass.states.get("sensor.cook_1").state == "done"

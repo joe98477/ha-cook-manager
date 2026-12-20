@@ -9,7 +9,7 @@ that is a temperature sensor), so probes from different brands can be mixed in o
 device it talks to itself: the Kamado Joe iKamand, whose cloud service has been shut down
 (see [iKamand](#ikamand)).
 
-**Status: early (0.10.0).** Tested against Home Assistant 2026.10.
+**Status: early (0.10.1).** Tested against Home Assistant 2026.10.
 
 ## What it does
 
@@ -78,9 +78,14 @@ not to each cook. Name your pits under **Pits** in the setup options. Each pit t
   run the pit by hand.
 - **Lit or not.** Light the pit and it is watched from then on: up to temperature, above or below
   its band, losing heat, lid open. No cook is needed, so a smoker can be lit with a thermometer in
-  it an hour before the meat and its probes go on. Starting a cook in a pit lights it. The pit goes
-  off, and its controller is let go, when the last cook on its grill ends or goes to its rest; a
-  lit pit with nothing on can be put out by hand.
+  it an hour before the meat and its probes go on. Starting a cook in a pit lights it.
+- **Idle after its cooks.** When the last cook on its grill comes off (its rest starts, it is done
+  or it is stopped) the pit stays lit and its controller keeps its target: the meat may go back on
+  for a sear, or the next cook may follow. It is idle from then: still read, and shown as "Nothing
+  on", but no alerts are sent about it, so a fire left to die says nothing. Starting a cook in it,
+  or **Watch it again** on the pit card, has it watched afresh. An idle pit goes out by itself when
+  its probe has read under half its target (and under 60 °C) for 15 minutes, or after two hours;
+  **Put out** does it by hand.
 
 A cook is put in a pit with **Add a cook** on the pit card (or `select.cook_1_pit`). In a pit:
 
@@ -94,7 +99,8 @@ A cook is put in a pit with **Add a cook** on the pit card (or `select.cook_1_pi
   grill state, and their `grill_*` events still fire.
 - **Meat alerts name the pit**: "🍗 Chicken · Kamado Joe".
 - A recipe stage that sets a grill temperature (a sear after a slow start) moves the pit's target
-  only while that cook is the only one cooking in the pit. Choosing a recipe sets the target of a
+  while that cook is the only one cooking in the pit, or when the others in it are already at a
+  stage that asks for the same temperature (two fillets going on to their sear). Choosing a recipe sets the target of a
   pit that is not lit and has no other cook waiting in it; otherwise the pit stays as it was set,
   and the cook card offers the recipe's temperature with one tap.
 
@@ -151,8 +157,13 @@ integration reports all its sensors again whenever anything changes, link down o
 With a wireless probe and its own ambient sensor as the grill probe, a cook can be set up and
 started with the meat still on the bench. The card shows "Waiting for the meat to go on" until the
 ambient climbs 20 °C above the lowest it has read since Start (or reads 60 °C or more). Time
-remaining and progress run from that moment, and it is in the cook record as `on_heat_at`. With a
-fixed grill probe the cook counts as on the grill from Start.
+remaining and progress run from that moment, and it is in the cook record as `on_heat_at`.
+
+A probe with no ambient sensor (a wired probe) cannot show the meat going on, so the cook counts
+as on the grill from Start. Started with the probe still lying in the air, it corrects itself
+when the probe goes into the meat: a reading under where the cook began becomes the new start,
+and progress, the turn reminder and the time estimate run from there. With pits there is no need
+to start early: light the pit, and add the cook when the meat goes on.
 
 A sharp fall of the grill temperature (12 °C or 12 %, whichever is more, within two and a half
 minutes) is read as the lid opening. The card shows "lid open", grill-low alerts wait for five
@@ -173,8 +184,22 @@ back is the meat coming off the heat:
   above the meat). If it is not back within half an hour the rest starts, timed from when it
   came off. Next stage starts the rest straight away.
 
-With a grill probe that stays in the grill, or none, the rest starts as soon as the pull
-temperature is reached, as there is nothing to see the meat come off with.
+With any probe, wired ones included, the meat reading itself shows the probe leaving the meat.
+At the pull temperature "take it off" is sent and the cook stays where it is, however long the
+meat is left on. Then:
+
+- **The probe is pulled out.** Meat does not change by degrees within a minute. A reading that
+  falls 5 °C or more within a minute (out into the air), or jumps 10 °C or more (left hanging over
+  the fire), is the probe out of the meat. The rest starts, timed from the last reading in the
+  meat. What the probe reads from then on is not shown as the meat temperature
+  (`sensor.cook_1_temperature` is unknown, `probe_out` is true) and does not count towards the peak.
+- **The probe stays in.** Press **Next stage** when the meat comes off. Without that, the rest
+  starts once the reading has sunk 10 °C under its peak, timed from the peak, so the cook still
+  ends by itself.
+- **The thermometer is switched off or unplugged.** The rest starts from its last reading.
+
+The same is watched for while a cook rests and after it is done, so a probe pulled out later is
+not shown as the meat either.
 
 A rest that began too soon can be undone. **Back to cooking** on the card (the Previous stage
 button, or `cook_manager.previous_stage`) takes a resting cook back a stage, and a finished cook
@@ -196,7 +221,9 @@ probe cannot see:
 - **Lid or meat.** A fall of the pit reading that comes back is the lid. While the sensor by the
   meat still reads within 20 °C of the pit, or above it, the meat is in there however long the
   lid stays open. When that sensor falls away from the pit, the meat is off.
-- **Wrapped.** Off and back on, or 15 °C under the pit for ten minutes, and the card says so.
+- **Wrapped.** Off and back on, or a recipe stage marked `wrapped: true`, and the card says so.
+  Reading under the pit is not taken as a wrap: beside the meat the sensor reads 15 to 50 °C
+  under a pit probe with nothing round it.
 
 The grill alerts and the time estimate keep going by the pit probe, which reads the grill itself
 and is not affected by a wrap. The card shows the reading under the grill temperature as "at
@@ -214,6 +241,20 @@ How fast the meat is rising moves it between 30 % and 50 %: the turn is due when
 four minutes of rise short of half-way. Hot and fast is nearer 30 %, gentle heat nearer 50 %.
 Set `turn_at` (a percentage, 10 to 90) on your own recipes; it applies to the stage that cooks
 to the pull temperature. The reminder is part of the "Stage changes, turn" alerts.
+
+## Reverse sear
+
+"Beef steak (reverse sear)" and "Beef roast or fillet (reverse sear)" run in four stages:
+
+1. **Slow cook** at a low pit (110 °C for the steak, 120 °C for the roast) to 11 or 10 °C short
+   of the target, whatever the doneness. Then "Take it off and rest it while the grill heats up".
+2. **Heat grill for sear.** Ends when the pit reaches 245 °C (230 °C for the roast), when a
+   wireless probe shows the meat back on the grill, or with Next stage.
+3. **Sear** to the pull temperature, then "take it off".
+4. **Rest.**
+
+The sear goes by the meat probe, so a wired probe has to be back in the meat for it; without
+one, press Next stage when the sear is done.
 
 ## Grill alerts and probes that read low
 
@@ -246,11 +287,11 @@ For each slot (`Cook 1`, `Cook 2`, …):
 
 | Entity | Purpose |
 |---|---|
-| `sensor.cook_1` | Status: idle, cooking, resting, done. Attributes carry the detail. |
-| `sensor.cook_1_temperature`, `sensor.cook_1_grill_temperature` | The chosen probes. |
+| `sensor.cook_1` | Status: idle, cooking, resting, done. Attributes carry the detail. A done cook goes back to idle by itself (see below). |
+| `sensor.cook_1_temperature`, `sensor.cook_1_grill_temperature` | The chosen probes. The meat one is unknown once the probe has been pulled out of a cook that is resting or done. |
 | `sensor.cook_1_time_remaining`, `sensor.cook_1_finish_time` | To the pull temperature while cooking, rest left while resting. |
 | `sensor.cook_1_progress`, `sensor.cook_1_stage` | Progress to the pull temperature, current stage. |
-| `binary_sensor.cook_1_attention` | On when done, at temperature and waiting to come off, the probe is lost or the grill is out of its band. |
+| `binary_sensor.cook_1_attention` | On when done, at temperature and waiting to come off, the probe is lost or, while it is cooking, the grill is out of its band. |
 | `select.cook_1_probe`, `select.cook_1_grill_probe`, `select.cook_1_grill_controller` | What the slot uses. |
 | `select.cook_1_recipe`, `select.cook_1_doneness` | Recipe and doneness; choosing them fills in the targets. |
 | `number.cook_1_target`, `number.cook_1_grill_target` | Targets; can be changed during a cook. |
@@ -260,15 +301,20 @@ For each slot (`Cook 1`, `Cook 2`, …):
 | `text.cook_1_name` | Name used in alerts. |
 | `button.cook_1_start`, `button.cook_1_stop`, `button.cook_1_next_stage`, `button.cook_1_previous_stage` | Controls. |
 
+A done cook leaves its slot by itself, as Stop would: half an hour after it was done once its
+probe is out of the meat (pulled out, docked, switched off, or the cook had none), and after six
+hours whatever the probe reads. Its notification goes with it. The slot keeps its setup for
+cooking the same again.
+
 For each pit (here one named `Kamado Joe`), on a device of its own:
 
 | Entity | Purpose |
 |---|---|
-| `sensor.kamado_joe` | Status: off, heating, ready, low, high. Attributes carry the probe, controller, target, fan output, lid, who lit it and its cook slots. |
+| `sensor.kamado_joe` | Status: off, heating, ready, low, high, or idle (lit, its cooks over). Attributes carry the probe, controller, target, fan output, lid, who lit it, since when it is idle and its cook slots. |
 | `sensor.kamado_joe_temperature` | The pit probe's reading. |
 | `select.kamado_joe_pit_probe`, `select.kamado_joe_controller` | What reads the pit and what holds its temperature. |
 | `number.kamado_joe_target` | The pit's target. |
-| `switch.kamado_joe_lit` | On while the pit is watched. Refuses to turn off while meat is cooking in the pit. |
+| `switch.kamado_joe_lit` | On while the pit is lit. Refuses to turn off while meat is cooking in the pit. Turning it on again has an idle pit watched afresh. |
 
 Shared: `binary_sensor.cook_manager_cooking` (any cook running),
 `sensor.cook_manager_active_cooks`, `sensor.cook_manager_probes_online` (each probe with what is
@@ -297,7 +343,7 @@ When a cook is stopped its slot goes back to **Whoever starts the cook**, so the
 use the slot does not send their alerts to the last one's list.
 
 On phones with the Home Assistant app each cook has one notification that updates in place and is
-removed when the cook is stopped. Between alerts it is kept up to date: the first line is where
+removed when the cook is stopped, or leaves its slot by itself after it is done. Between alerts it is kept up to date: the first line is where
 the cook stands now ("Meat 52° of 73°, about 12 min · grill 141°"), and under it the last alert
 with its time. It is refreshed without sound, every minute in the last half hour of the cook or
 the rest and every five minutes before that, and only when something has changed (phones take a
@@ -324,7 +370,7 @@ type: custom:cook-manager-pit-card
 Every pit, each with its cooks under it. For several cooks at once this one card takes the place
 of a cook card for each slot. A pit shows its temperature against its target, the controller's fan
 (or how long it has been lit), **Light the pit** and the pit target; the cog opens its probe and
-controller. Under it is one line for each cook: a ring that fills as it cooks, the name, the time
+controller. A pit whose cooks are over shows "Nothing on", with **Watch it again** and **Put out**. Under it is one line for each cook: a ring that fills as it cooks, the name, the time
 left, the meat temperature against its pull temperature, and the initial of whoever started it when
 that is not you. Tap a line and the whole cook unfolds in place, the same as the cook card. **Add a
 cook** takes a free slot, clears what the last cook left in it and opens its setup, already in that
@@ -401,7 +447,8 @@ controller. With the iKamand as a slot's grill controller:
 - Starting the cook starts the iKamand on the grill target, and each recipe stage hands it the
   next one.
 - When the meat comes off (the rest starts, or the cook is stopped) the fan is stopped, unless
-  another running cook uses the same iKamand.
+  another running cook uses the same iKamand. As a pit's controller it holds the pit's target
+  until the pit goes out (see [Pits](#pits)).
 - After Fire it up, it goes back to the cook's grill target instead of switching off.
 - Cook Manager keeps the iKamand on its target: after a power blip or a dropped connection the
   target is sent again, and the 24 hour limit the iKamand puts on a cook is renewed, so long
@@ -435,7 +482,7 @@ Every alert is also fired as a `cook_manager_event` event with `slot`, `name`, `
 `on_heat`, `off_heat`, and `turn`. `lid_opened`, `lid_closed`, `on_heat` and `off_heat` are events only; no notification is sent for them.
 
 A pit fires the same event with `pit` (its id), `name` (its name) and `slot: null`: `pit_lit`,
-`pit_out`, and its own `grill_ready`, `grill_low`, `grill_high`, `grill_falling`,
+`pit_idle`, `pit_out`, and its own `grill_ready`, `grill_low`, `grill_high`, `grill_falling`,
 `grill_recovered`, `lid_opened` and `lid_closed`. A cook in a pit still fires its own grill events
 with its `slot`, so an automation on `grill_low` that should act once for a pit can filter on
 `slot` being null.
@@ -473,8 +520,10 @@ stages:
     until: {minutes: 60}
 ```
 
-A stage ends on exactly one of `meat_temp` (a number, `target`, or `pull` for target minus
-carryover), `grill_temp`, `minutes`, or `manual: true` (waits for Next stage). A stage's `notify`
+A stage ends on exactly one of `meat_temp` (a number, `target`, `pull` for target minus
+carryover, or so many degrees short of either: `target - 10`), `grill_temp`, `minutes`, or
+`manual: true` (waits for Next stage). A stage that waits for the grill (the heat-up before a
+sear) also ends when a wireless probe shows the meat going back on. A stage's `notify`
 text says what to do when it ends, and is sent in place of the next stage's name (for the last
 stage, in place of "done"). A recipe
 without stages cooks to the pull temperature and then rests for `rest_minutes`.

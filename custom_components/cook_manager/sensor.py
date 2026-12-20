@@ -14,7 +14,7 @@ from homeassistant.util import dt as dt_util
 
 from . import CookManagerConfigEntry
 from .engine import CookStatus
-from .engine.pit import PIT_HEATING, PIT_HIGH, PIT_LOW, PIT_READY
+from .engine.pit import PIT_HEATING, PIT_HIGH, PIT_IDLE, PIT_LOW, PIT_READY
 from .const import IKAMAND_CHANNELS, PIT_OFF
 from .entity import HubEntity, IkamandEntity, PitEntity, SlotEntity
 from .ikamand import Ikamand
@@ -91,10 +91,13 @@ def _user_name(manager: CookManager, user_id: str | None) -> str | None:
 
 
 class PitStatusSensor(PitEntity, SensorEntity):
-    """off, or while the pit is lit: heating, ready, low or high. Attributes carry the detail."""
+    """off, or while the pit is lit: heating, ready, low or high, and idle once its cooks are over.
+
+    Attributes carry the detail.
+    """
 
     _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = [PIT_OFF, PIT_HEATING, PIT_READY, PIT_LOW, PIT_HIGH]
+    _attr_options = [PIT_OFF, PIT_HEATING, PIT_READY, PIT_LOW, PIT_HIGH, PIT_IDLE]
     _attr_name = None  # the main entity of the pit
 
     def __init__(self, manager: CookManager, pit: Pit) -> None:
@@ -125,6 +128,7 @@ class PitStatusSensor(PitEntity, SensorEntity):
             "lid_open": watch.lid_open if watch else False,
             "falling": watch.falling if watch else False,
             "started": _iso(watch.started_at) if watch else None,
+            "idle_since": _iso(watch.idle_since) if watch else None,
             "started_by_user": pit.started_by if watch else None,
             "started_by": _user_name(manager, pit.started_by) if watch else None,
             "slots": [slot.index for slot in manager.pit_slots(pit)],
@@ -218,6 +222,7 @@ class StatusSensor(SlotEntity, SensorEntity):
                 "probe_lost": cook.probe_lost,
                 "lid_open": cook.lid_open,
                 "awaiting_pull": cook.awaiting_pull,
+                "probe_out": cook.probe_out,
                 "waiting": cook.waiting,
                 "off_heat": cook.off_heat,
                 "ambient_covered": cook.ambient_covered,
@@ -244,6 +249,9 @@ class ProbeTemperatureSensor(SlotEntity, SensorEntity):
 
     @property
     def native_value(self) -> float | None:
+        cook = self.slot.cook
+        if not self._grill and cook is not None and cook.probe_out and cook.status != CookStatus.IDLE:
+            return None  # pulled out of the meat: what it reads now is not the meat
         value = self.manager.reading(self.slot.grill_probe if self._grill else self.slot.probe)
         return round(value, 1) if value is not None else None
 

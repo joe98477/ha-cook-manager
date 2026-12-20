@@ -145,13 +145,31 @@ async def test_cook_end_to_end(hass: HomeAssistant, hass_ws_client) -> None:
             set_probes(hass, a="59.5", pit=160)
             await manager._async_tick()
         await hass.async_block_till_done()
-        assert hass.states.get("sensor.cook_1").state == "resting"
+        # At its temperature: it asks to come off, and waits to see that it has.
+        state = hass.states.get("sensor.cook_1")
+        assert state.state == "cooking" and state.attributes["awaiting_pull"] is True
+        attention = hass.states.get("binary_sensor.cook_1_attention")
+        assert attention.state == "on" and attention.attributes["reason"] == "take_off"
+
+        # The probe is pulled out and the roast comes off: the rest starts.
+        clock["now"] += 15
+        set_probes(hass, a="31", pit=110)
+        await manager._async_tick()
+        await hass.async_block_till_done()
+        state = hass.states.get("sensor.cook_1")
+        assert state.state == "resting" and state.attributes["probe_out"] is True
+        # What the probe reads on the bench is not shown as the meat.
+        assert hass.states.get("sensor.cook_1_temperature").state == "unknown"
+        # Resting: the grill well under its target is no longer this cook's worry.
+        assert state.attributes["grill_state"] is None
+        assert hass.states.get("binary_sensor.cook_1_attention").state == "off"
 
         clock["now"] += 20 * 60 + 15
         await manager._async_tick()
         await hass.async_block_till_done()
         assert hass.states.get("sensor.cook_1").state == "done"
         assert hass.states.get("binary_sensor.cook_1_attention").state == "on"
+        assert hass.states.get("sensor.cook_1").attributes["max_temperature"] == 59.5
 
         await hass.services.async_call("button", "press", {"entity_id": "button.cook_1_stop"}, blocking=True)
         assert hass.states.get("sensor.cook_1").state == "idle"
@@ -245,17 +263,109 @@ async def test_previous_stage_brings_a_finished_cook_back(hass: HomeAssistant) -
 
         for _ in range(4):
             await tick(15, "59.5")
+        assert hass.states.get("sensor.cook_1").attributes["awaiting_pull"] is True
+        # Off with the probe left in: Next stage starts the rest.
+        await hass.services.async_call(DOMAIN, "next_stage", {"slot": 1}, blocking=True)
         assert hass.states.get("sensor.cook_1").state == "resting"
         # The service does the same from a rest.
         await hass.services.async_call(DOMAIN, "previous_stage", {"slot": 1}, blocking=True)
         assert hass.states.get("sensor.cook_1").state == "cooking"
         for _ in range(4):
             await tick(15, "60")
+        await hass.services.async_call(DOMAIN, "next_stage", {"slot": 1}, blocking=True)
         await tick(20 * 60 + 15, "61")
         assert hass.states.get("sensor.cook_1").state == "done"
 
     # Finished twice, in the history once, with the whole cook.
     assert len(manager.history) == 1 and manager.history[0]["max_meat"] == 61.0
+
+
+async def test_a_finished_cook_leaves_its_slot_by_itself(hass: HomeAssistant) -> None:
+    """19 December: three cooks still "done", with attention on, an hour and a half after dinner."""
+    entry = await setup(hass)
+    manager = entry.runtime_data
+    notify = async_mock_service(hass, "notify", "phone")
+    events = []
+    hass.bus.async_listen(EVENT_COOK, lambda event: events.append(event.data["type"]))
+    clock = {"now": 1_000_000.0}
+
+    async def tick(seconds: float, meat: str) -> None:
+        clock["now"] += seconds
+        set_probes(hass, a=meat, pit=160)
+        await manager._async_tick()
+        await hass.async_block_till_done()
+
+    async def cook_to_done(slot: int, pulled: str) -> None:
+        await hass.services.async_call(
+            DOMAIN, "start_cook", {"slot": slot, "name": "Thighs", "probe": "sensor.probe_a", "target": 75}, blocking=True
+        )
+        for _ in range(24):
+            await tick(15, "50")
+        for _ in range(4):
+            await tick(15, "76")
+        await tick(15, pulled)
+        if hass.states.get(f"sensor.cook_{slot}").state != "done":
+            await hass.services.async_call(DOMAIN, "next_stage", {"slot": slot}, blocking=True)
+        assert hass.states.get(f"sensor.cook_{slot}").state == "done"
+
+    with patch("custom_components.cook_manager.manager.time.time", side_effect=lambda: clock["now"]), patch(
+        "custom_components.cook_manager.sensor.time.time", side_effect=lambda: clock["now"]
+    ):
+        # Probe pulled out: half an hour after it was done the cook is cleared away.
+        await cook_to_done(1, "29")
+        await tick(29 * 60, "27")
+        assert hass.states.get("sensor.cook_1").state == "done"
+        assert hass.states.get("binary_sensor.cook_1_attention").state == "on"
+        sent = len(notify)
+        await tick(90, "27")
+        assert hass.states.get("sensor.cook_1").state == "idle"
+        assert hass.states.get("binary_sensor.cook_1_attention").state == "off"
+        assert events.count("stopped") == 1 and len(manager.history) == 1
+        assert len(notify) == sent  # nothing is sent about it
+        # The slot is free, with its setup kept, and the probe reads as a probe again.
+        assert manager.slots[0].claimed_at is None and manager.slots[0].probe == "sensor.probe_a"
+        assert hass.states.get("sensor.cook_1_temperature").state == "27.0"
+
+        # Probe left in the meat (a brisket held in a cooler): it stays for as long as it reads...
+        await cook_to_done(1, "76")
+        await tick(3 * 3600, "70")
+        assert hass.states.get("sensor.cook_1").state == "done"
+        # ...and goes once the thermometer is switched off...
+        clock["now"] += 60
+        hass.states.async_set("sensor.probe_a", "unavailable", TEMP)
+        await manager._async_tick()
+        await hass.async_block_till_done()
+        assert hass.states.get("sensor.cook_1").state == "idle"
+
+        # ...or after six hours whatever it reads.
+        await cook_to_done(1, "76")
+        await tick(5 * 3600, "62")
+        assert hass.states.get("sensor.cook_1").state == "done"
+        await tick(3700, "60")
+        assert hass.states.get("sensor.cook_1").state == "idle"
+
+
+async def test_degrees_to_go_are_converted_as_a_difference(hass: HomeAssistant, caplog) -> None:
+    """TemperatureConverter.convert_interval is removed in Home Assistant 2026.12."""
+    from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
+
+    entry = await setup(hass)
+    manager = entry.runtime_data
+    assert manager._display_delta(5.0) == 5.0
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    assert manager._display_delta(5.0) == 9.0 and manager._display_temp(5.0) == 41.0
+    notify = async_mock_service(hass, "notify", "phone")
+    clock = {"now": 1_000_000.0}
+    with patch("custom_components.cook_manager.manager.time.time", side_effect=lambda: clock["now"]):
+        await hass.services.async_call(
+            DOMAIN, "start_cook", {"slot": 1, "probe": "sensor.probe_a", "target": 70}, blocking=True
+        )
+        clock["now"] += 15
+        set_probes(hass, a="66")  # 150.8 F against a target of 158 F (the service takes Celsius)
+        await manager._async_tick()
+        await hass.async_block_till_done()
+    assert [call.data["message"] for call in notify] == ["151°, 7° to go"]
+    assert "convert_interval" not in caplog.text
 
 
 async def test_cook_survives_reload(hass: HomeAssistant) -> None:

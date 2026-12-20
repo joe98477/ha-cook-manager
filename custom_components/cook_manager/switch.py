@@ -28,7 +28,8 @@ async def async_setup_entry(
 class PitLitSwitch(PitEntity, SwitchEntity):
     """On while the pit is lit: its temperature is watched and its controller holds the target.
 
-    Starting a cook in the pit turns it on. It goes off with the pit's last cook.
+    Starting a cook in the pit turns it on. After its last cook it stays on, idle, until it
+    is put out, has cooled or has been idle for a couple of hours.
     """
 
     def __init__(self, manager: CookManager, pit: Pit) -> None:

@@ -220,12 +220,20 @@ async def test_cook_with_built_in_ikamand(hass: HomeAssistant) -> None:
         )
         assert fake.posts[-1]["tpt"] == 180
 
-        # Meat reaches the target: the cook is over (no recipe, so no rest) and the fan is stopped.
+        # Meat reaches the target: it asks to come off, and the fan holds the grill meanwhile.
         fake.state.update({"t1": "61", "pt": "180"})
         for _ in range(4):
             fake.advance(15)
             await manager._async_poll_ikamands()
             await manager._async_tick()
+        await hass.async_block_till_done()
+        assert hass.states.get("sensor.cook_1").attributes["awaiting_pull"] is True
+        assert fake.posts[-1]["acs"] == 1
+        # The probe comes out: the cook is over (no recipe, so no rest) and the fan is stopped.
+        fake.state.update({"t1": "30"})
+        fake.advance(15)
+        await manager._async_poll_ikamands()
+        await manager._async_tick()
         await hass.async_block_till_done()
         assert hass.states.get("sensor.cook_1").state == "done"
         assert fake.posts[-1]["acs"] == 0
