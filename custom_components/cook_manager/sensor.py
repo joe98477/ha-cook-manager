@@ -123,6 +123,7 @@ class PitStatusSensor(PitEntity, SensorEntity):
             "controller": pit.controller,
             "controller_name": labels.get(pit.controller, pit.controller) if pit.controller else None,
             "target": pit.target,
+            "tolerance": manager.grill_tolerance,  # the band round the target, for the card's graph
             "temperature": round(temperature, 1) if temperature is not None else None,
             "output": controller[1] if controller else None,
             "lid_open": watch.lid_open if watch else False,

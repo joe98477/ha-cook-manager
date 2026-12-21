@@ -564,8 +564,20 @@ class Cook:
     def set_grill_target(self, grill_target: float | None, now: float) -> None:
         if grill_target == self.grill_target:
             return
+        keeping_up = (
+            self._falling_from is None
+            and self.grill is not None
+            and self.grill_target is not None
+            and self.grill >= self.grill_target
+        )
         self.grill_target = grill_target
         self._reset_grill_band(now)
+        # A grill at or over its old target when the target moves was keeping up: what it drifted
+        # before (148 down to 136 against 120, raised to 250 for a sear) is not the fuel running
+        # out, so a fall is judged from here on. One already under its target, or already falling
+        # (a brisket's charcoal giving out as the wrap raises it), goes on being judged as it was.
+        if keeping_up:
+            self._trend_since = now
 
     def set_minutes(self, minutes: float) -> None:
         """Change how long a cook by the clock cooks for. The time already cooked counts."""
@@ -1076,8 +1088,7 @@ class Cook:
         self._reach_count = 0
         self.status = CookStatus.RESTING if stage.rest else CookStatus.COOKING
         if stage.grill_temp is not None and stage.grill_temp != self.grill_target:
-            self.grill_target = stage.grill_temp
-            self._reset_grill_band(now)
+            self.set_grill_target(stage.grill_temp, now)
         elif index == 0:
             self._reset_grill_band(now)
         if stage.rest:
