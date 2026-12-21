@@ -128,7 +128,7 @@ class PitWatch:
         self._cook._falling_from = None
 
     def spent(self, now: float) -> bool:
-        """Idle and cold for a while, or idle for long enough: the fire is over."""
+        """Idle and cold (or with no reading) for a while, or idle for long enough: the fire is over."""
         if self.idle_since is None:
             return False
         if now - self.idle_since >= PIT_IDLE_SECONDS:
@@ -151,8 +151,10 @@ class PitWatch:
         events = [event for event in self._cook.update(now, None, temperature, controller) if event.type in PIT_EVENTS]
         if self.idle_since is None:
             return events
+        # No reading counts as cold: a thermometer switched off after the cook says the fire is
+        # over. Quiet probes still read (they hold their last value), so this is a probe gone.
         limit = self._cold_limit()
-        if temperature is None or limit is None or temperature >= limit:
+        if limit is None or (temperature is not None and temperature >= limit):
             self._cold_since = None
         elif self._cold_since is None:
             self._cold_since = now

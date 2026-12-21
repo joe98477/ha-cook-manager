@@ -258,3 +258,85 @@ def test_pit_watch_sees_the_lid():
         events.extend(watch.update(t + step * 15, float(reading)))
     assert "lid_opened" in types(events) and watch.lid_open
     assert "grill_low" not in types(events)
+
+
+# The barrel smoker on 21 December, one reading a minute from 15:41: lit with a target of 145,
+# moved to 120 by the reverse-sear roast's slow cook, drifting from 148 down to 132.
+BARREL_2026_12_21 = [
+    146, 146, 146, 148, 128, 141, 143, 143, 142, 145, 146, 147, 145, 146, 148, 148, 147, 146, 147, 147,
+    146, 147, 145, 144, 144, 143, 142, 141, 141, 141, 141, 141, 140, 141, 141, 142, 141, 139, 139, 138,
+    138, 138, 138, 139, 137, 140, 142, 143, 143, 143, 143, 142, 142, 143, 142, 140, 141, 141, 141, 140,
+    142, 143, 142, 139, 138, 138, 137, 136, 136, 136, 137, 136, 135, 136, 137, 136, 135, 135, 135, 136,
+    136, 137, 136, 136, 136, 136, 135, 135, 135, 134, 135, 134, 134, 132, 132,
+]
+SEAR_AT = 76  # 16:57, "Heat grill for sear" raised the target to 250
+
+
+def test_raising_the_pit_target_for_a_sear_is_heating_not_the_fuel_running_out():
+    watch = PitWatch(name="Barrel smoker", target=120.0)
+    watch.start(T0)
+    events = []
+    t = T0
+    for minute, reading in enumerate(BARREL_2026_12_21[:SEAR_AT]):
+        for quarter in range(4):
+            t = T0 + minute * 60 + quarter * 15
+            events.extend(watch.update(t, float(reading)))
+    assert watch.state == "high" and "grill_falling" not in types(events)
+
+    # Ten degrees down over the hour was inside the old band. Against 250 it is where the fire
+    # starts from, not a fall: the pit is heating up to the new band.
+    watch.set_target(250.0, t)
+    events = []
+    for minute, reading in enumerate(BARREL_2026_12_21[SEAR_AT:], start=SEAR_AT):
+        for quarter in range(4):
+            t = T0 + minute * 60 + quarter * 15
+            events.extend(watch.update(t, float(reading)))
+    assert "grill_falling" not in types(events) and "grill_low" not in types(events)
+    assert watch.state == "heating" and not watch.falling
+
+
+def test_lowering_the_pit_target_is_not_the_fuel_running_out():
+    watch = PitWatch(name="Kamado", target=230.0)
+    watch.start(T0)
+    t = T0
+    for step in range(0, 240):  # an hour at 230
+        t = T0 + step * 15
+        watch.update(t, 230.0)
+    watch.set_target(120.0, t)
+    events = []
+    for step in range(1, 240):  # the vents shut: 230 down to 125 over the next hour
+        events.extend(watch.update(t + step * 15, max(125.0, 230.0 - step * 0.5)))
+    assert "grill_falling" not in types(events) and not watch.falling
+
+
+def test_an_idle_pit_whose_thermometer_is_switched_off_goes_out():
+    watch = PitWatch(name="Barrel smoker", target=250.0)
+    watch.start(T0)
+    t = T0
+    for step in range(0, 120):
+        t = T0 + step * 15
+        watch.update(t, 200.0)
+    watch.rest(t)
+    for step in range(1, 4 * 14):  # the thermometer is switched off with the pit still hot
+        watch.update(t + step * 15, None)
+    assert not watch.spent(t + 4 * 14 * 15)
+    for step in range(4 * 14, 4 * 16):
+        watch.update(t + step * 15, None)
+    assert watch.spent(t + 4 * 16 * 15)
+
+
+def test_a_recipe_stage_that_raises_the_grill_is_not_the_fuel_running_out():
+    """The same evening without a pit: the recipe's own sear stage moves the grill target."""
+    recipe = load_builtin()["beef_roast_reverse_sear"]
+    cook = Cook(name="Beef", stages=build_stages(recipe), target=63.0, carryover=recipe.carryover, grill_target=120.0)
+    cook.start(T0)
+    readings = BARREL_2026_12_21
+    events, t = run(
+        cook,
+        T0,
+        len(readings) * 60 - 1,
+        lambda s: 10.0 + s / 100,  # 10 to 53 by 16:57
+        lambda s: float(readings[int(s // 60)]),
+    )
+    assert cook.stage.id == "heat_up" and cook.grill_target == 250
+    assert "grill_falling" not in types(events)

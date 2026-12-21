@@ -9,7 +9,7 @@ that is a temperature sensor), so probes from different brands can be mixed in o
 device it talks to itself: the Kamado Joe iKamand, whose cloud service has been shut down
 (see [iKamand](#ikamand)).
 
-**Status: early (0.10.1).** Tested against Home Assistant 2026.10.
+**Status: early (0.10.2).** Tested against Home Assistant 2026.10.
 
 ## What it does
 
@@ -84,8 +84,9 @@ not to each cook. Name your pits under **Pits** in the setup options. Each pit t
   for a sear, or the next cook may follow. It is idle from then: still read, and shown as "Nothing
   on", but no alerts are sent about it, so a fire left to die says nothing. Starting a cook in it,
   or **Watch it again** on the pit card, has it watched afresh. An idle pit goes out by itself when
-  its probe has read under half its target (and under 60 °C) for 15 minutes, or after two hours;
-  **Put out** does it by hand.
+  its probe has read under half its target (and under 60 °C) for 15 minutes, when it has had no
+  reading at all for 15 minutes (the thermometer switched off), or after two hours; **Put out**
+  does it by hand.
 
 A cook is put in a pit with **Add a cook** on the pit card (or `select.cook_1_pit`). In a pit:
 
@@ -275,7 +276,9 @@ When it is the grill probe:
 Whatever the probe, a slow fall is reported as the fuel running out: 10 °C down within an hour
 and a half, to below the band (or, under a wrap, to 5 °C or more below the target). The alert
 repeats for each further 10 °C, and is part of the "Too low or high" alerts. Lid openings do not
-count towards it.
+count towards it. When the target is changed with the grill at or above its old target, the fall is
+judged from then on: a pit that drifted from 148 to 136 against 120 and is raised to 250 for a sear
+is heating up, not running out of fuel. One that was already under its target keeps its fall.
 
 Meat that has not risen at all for 15 minutes is reported as stalled at any temperature, not
 only in the 55 to 82 °C band of the low-and-slow stall. "Stall detected" is off by default; turn
@@ -374,7 +377,10 @@ controller. A pit whose cooks are over shows "Nothing on", with **Watch it again
 left, the meat temperature against its pull temperature, and the initial of whoever started it when
 that is not you. Tap a line and the whole cook unfolds in place, the same as the cook card. **Add a
 cook** takes a free slot, clears what the last cook left in it and opens its setup, already in that
-pit. When someone else is cooking too, **All cooks / Mine** appears at the top. Cooks in no pit are
+pit. Tap the pit temperature for a graph of the pit since it was lit: the target as it was moved
+(by hand or by a recipe stage), with the grill tolerance shaded either side of it, and the time,
+reading and target under your finger. It comes from the Home Assistant recorder and is refreshed
+every minute while it is open. When someone else is cooking too, **All cooks / Mine** appears at the top. Cooks in no pit are
 listed under "Other cooks".
 
 `pit: Kamado Joe` shows that one pit only, for a page or a column for each pit.

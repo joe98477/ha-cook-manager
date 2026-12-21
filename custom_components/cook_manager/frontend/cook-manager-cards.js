@@ -201,6 +201,12 @@ const STYLE = `
   .stat .l { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--secondary-text-color); margin-bottom: 2px; }
   .stat .s { font-size: 12px; color: var(--secondary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .stat.warn .v { color: var(--cm-heat-2); }
+  button.stat { border: 0; font: inherit; color: inherit; cursor: pointer; width: 100%; }
+  button.stat .l ha-icon { --mdc-icon-size: 13px; vertical-align: -2px; margin-left: 2px; opacity: 0.8; }
+  button.stat[aria-expanded="true"] { box-shadow: inset 0 0 0 1.5px var(--cm-heat-1); }
+  .chart .pitline { fill: none; stroke: var(--cm-heat-2); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+  .chart .band { fill: var(--cm-ok); opacity: 0.13; }
+  .chart .goal.step { vector-effect: non-scaling-stroke; }
 
   .banner { border-radius: 12px; padding: 10px 12px; margin: 8px 0; font-weight: 600; font-size: 14px; display: flex; gap: 8px; align-items: center; }
   .banner.done { background: color-mix(in srgb, var(--cm-ok) 20%, transparent); color: var(--cm-ok); }
@@ -872,6 +878,24 @@ class CookManagerPitCard extends CookManagerBase {
     this._mine = false;
     this._error = null;
     this._cards = this._cards || {}; // the unfolded cook cards, kept so they are not built again
+    this._graph = this._graph || {}; // pits whose temperature graph is open
+    this._pitHistory = this._pitHistory || {}; // pit id: its readings and targets since it was lit
+    this._scrubbed = this._scrubbed || {}; // pit id: the time under the finger on its graph
+  }
+
+  constructor() {
+    super();
+    this.shadowRoot.addEventListener("pointerdown", (event) => this._scrub(event));
+    this.shadowRoot.addEventListener("pointermove", (event) => this._scrub(event));
+  }
+
+  connectedCallback() {
+    if (!this._timer) this._timer = setInterval(() => this._refreshGraphs(), 60000);
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._timer);
+    this._timer = null;
   }
 
   getCardSize() {
@@ -910,7 +934,9 @@ class CookManagerPitCard extends CookManagerBase {
         a.probe_lost, a.stalled, a.waiting, a.off_heat, a.grill_state, a.pull_temperature, a.awaiting_pull, a.probe_out, a.max_temperature,
         ...["temperature", "time_remaining", "finish_time", "progress"].map((key) => this._state(slot.ids[key])?.state)];
     });
-    return JSON.stringify([pits, slots, this._open, this._setup, this._mine, this._error, me]);
+    const graphs = Object.keys(this._graph).filter((id) => this._graph[id])
+      .map((id) => [id, this._pitHistory[id] ? this._pitHistory[id].stamp : 0, this._scrubbed[id] || 0]);
+    return JSON.stringify([pits, slots, this._open, this._setup, this._mine, this._error, me, graphs]);
   }
 
   /* The cooks to list under a pit (or under none): running ones, and ones being set up. */
@@ -961,6 +987,11 @@ class CookManagerPitCard extends CookManagerBase {
       if (pit) this._setup = { ...this._setup, [value]: !this._shown(pit) };
     } else if (kind === "mine") {
       this._mine = value === "1";
+    } else if (kind === "graph") {
+      this._graph = { ...this._graph, [value]: !this._graph[value] };
+      delete this._scrubbed[value];
+      const pit = (this._pits || []).find((item) => item.id === value);
+      if (pit && this._graph[value]) this._loadPit(pit, true);
     } else if (kind === "add") {
       try {
         const result = await this._hass.callWS({ type: `${DOMAIN}/new_cook`, pit: value || null });
@@ -1041,9 +1072,13 @@ class CookManagerPitCard extends CookManagerBase {
     const fan = num(a.output);
     const since = a.started ? (Date.now() - new Date(a.started).getTime()) / 60000 : null;
     const warn = ["low", "high"].includes(state);
+    const graphOpen = Boolean(lit && hasProbe && this._graph[pit.id]);
     const stats = `<div class="stats">
-        <div class="stat${warn ? " warn" : ""}"><div class="l">Pit</div><div class="v">${deg(temp)}</div>
-          <div class="s">${target !== null ? `target ${deg(target)}` : ""}${a.lid_open && !idle ? " · lid open" : warn ? ` · ${state}` : ""}</div></div>
+        ${hasProbe
+          ? `<button class="stat${warn ? " warn" : ""}" data-act="graph:${esc(pit.id)}" aria-expanded="${graphOpen}" aria-label="Pit temperature since it was lit">
+              <div class="l">Pit<ha-icon icon="mdi:chart-line"></ha-icon></div>`
+          : `<div class="stat"><div class="l">Pit</div>`}<div class="v">${deg(temp)}</div>
+          <div class="s">${target !== null ? `target ${deg(target)}` : ""}${a.lid_open && !idle ? " · lid open" : warn ? ` · ${state}` : ""}</div>${hasProbe ? "</button>" : "</div>"}
         ${a.controller
           ? `<div class="stat"><div class="l">Fan</div><div class="v">${fan !== null ? `${Math.round(fan)} %` : "--"}</div><div class="s">${esc(a.controller_name || "")}</div></div>`
           : `<div class="stat"><div class="l">Lit</div><div class="v">${since !== null ? duration(since) : "--"}</div><div class="s">no controller</div></div>`}
@@ -1057,6 +1092,7 @@ class CookManagerPitCard extends CookManagerBase {
       <div class="sub">${esc(about.join(" · "))}</div>
       ${banners.join("")}
       ${lit ? stats : ""}
+      ${graphOpen ? this._pitChart(pit, temp, target) : ""}
       ${showSetup ? setup : ""}
       ${lit || showSetup ? this._stepper(ids.pit_target, "Pit target", "°") : ""}
       ${this._rows(pit.id, hasProbe)}
@@ -1067,6 +1103,136 @@ class CookManagerPitCard extends CookManagerBase {
         ${lit && !cooking.length ? `<button class="btn stop slim" data-act="out:${esc(pit.id)}"><ha-icon icon="mdi:fire-off"></ha-icon>Put out</button>` : ""}
       </div>
     </ha-card>`;
+  }
+
+  _refreshGraphs() {
+    for (const pit of this._pits || []) if (this._graph[pit.id]) this._loadPit(pit, true);
+  }
+
+  /* The pit's readings and targets from the recorder, since it was lit. */
+  async _loadPit(pit, force) {
+    const started = pit.status.attributes.started;
+    const have = this._pitHistory[pit.id];
+    if (!this._hass || !started) return;
+    if (!force && have && (have.started === started || have.loading)) return;
+    this._pitHistory[pit.id] = { ...(have && have.started === started ? have : { temp: null, target: null, stamp: 0 }), started, loading: true };
+    const ids = [pit.ids.pit_temperature, pit.ids.pit_target];
+    try {
+      const result = await this._hass.callWS({
+        type: "history/history_during_period",
+        start_time: started,
+        end_time: new Date().toISOString(),
+        entity_ids: ids,
+        minimal_response: true,
+        no_attributes: true,
+        significant_changes_only: false,
+      });
+      // Gaps stay in (null) so a probe that dropped out is not drawn as a straight line.
+      const [temp, target] = ids.map((id) => (result[id] || []).map((p) => [(p.lu ?? p.lc) * 1000, num(p.s)]));
+      this._pitHistory[pit.id] = { started, temp, target, stamp: Date.now(), loading: false };
+    } catch (err) {
+      this._pitHistory[pit.id] = { started, temp: [], target: [], stamp: Date.now(), loading: false, failed: true };
+    }
+    this._update();
+  }
+
+  /* Where the graph's numbers come from, for drawing and for the readings under the finger. */
+  _pitSeries(pit, tempNow, targetNow) {
+    const h = this._pitHistory[pit.id];
+    const started = pit.status.attributes.started;
+    if (!h || h.started !== started || !h.temp) return null;
+    const now = Date.now();
+    const t0 = new Date(started).getTime();
+    const t1 = Math.max(now, t0 + 60000);
+    const temp = h.temp.filter((p) => p[0] <= now);
+    if (tempNow !== null) temp.push([now, tempNow]);
+    // The target as steps: each value holds until the next one, the last until now.
+    const changes = h.target.filter((p) => p[1] !== null);
+    if (targetNow !== null && (!changes.length || changes[changes.length - 1][1] !== targetNow)) changes.push([now, targetNow]);
+    const steps = changes.map((p, i) => [Math.max(p[0], t0), i + 1 < changes.length ? Math.max(changes[i + 1][0], t0) : t1, p[1]]);
+    let tolerance = num(pit.status.attributes.tolerance);
+    if (tolerance !== null && this._hass.config.unit_system.temperature === "°F") tolerance = (tolerance * 9) / 5;
+    return { t0, t1, temp, steps, tolerance };
+  }
+
+  _pitChart(pit, tempNow, targetNow) {
+    const h = this._pitHistory[pit.id];
+    const started = pit.status.attributes.started;
+    if (!h || h.started !== started) queueMicrotask(() => this._loadPit(pit));
+    const series = this._pitSeries(pit, tempNow, targetNow);
+    if (!series) return `<div class="chart tall"><div class="empty">Loading the pit's temperature…</div></div>`;
+    if (h.failed) return `<div class="chart tall"><div class="empty">The pit's history could not be loaded.</div></div>`;
+    const { t0, t1, temp, steps, tolerance } = series;
+    const readings = temp.filter((p) => p[1] !== null);
+    if (readings.length < 2) return `<div class="chart tall"><div class="empty">No readings from the pit probe since it was lit at ${clock(t0)}.</div></div>`;
+    const W = 320;
+    const H = 170;
+    const band = tolerance || 0;
+    const values = [...readings.map((p) => p[1]), ...steps.flatMap((s) => [s[2] - band, s[2] + band])];
+    const lo = Math.min(...values) - 5;
+    const hi = Math.max(...values) + 5;
+    const x = (t) => ((Math.min(Math.max(t, t0), t1) - t0) / (t1 - t0)) * W;
+    const y = (v) => H - ((v - lo) / (hi - lo)) * H;
+    let path = "";
+    let pen = false;
+    for (const [t, v] of temp) {
+      if (v === null) {
+        pen = false;
+        continue;
+      }
+      path += `${pen ? "L" : "M"}${x(t).toFixed(1)} ${y(v).toFixed(1)} `;
+      pen = true;
+    }
+    const bands = band
+      ? steps.map(([a, b, v]) => `<rect class="band" x="${x(a).toFixed(1)}" y="${y(v + band).toFixed(1)}" width="${Math.max(x(b) - x(a), 0).toFixed(1)}" height="${(y(v - band) - y(v + band)).toFixed(1)}"/>`).join("")
+      : "";
+    const goal = steps.map(([a, b, v], i) => `${i ? "L" : "M"}${x(a).toFixed(1)} ${y(v).toFixed(1)} L${x(b).toFixed(1)} ${y(v).toFixed(1)}`).join(" ");
+    const at = this._scrubbed[pit.id];
+    const reading = at ? this._pitReading(series, at) : null;
+    const cursor = reading ? `style="left:${(((reading.t - t0) / (t1 - t0)) * 100).toFixed(2)}%"` : "hidden";
+    return `<div class="chart tall">
+      <div class="plot" data-pit="${esc(pit.id)}">
+        <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Pit temperature since it was lit">
+          ${bands}
+          ${steps.length ? `<path class="goal step" fill="none" d="${goal}"/>` : ""}
+          <path class="pitline" d="${path}"/>
+        </svg>
+        <span class="ylab top">${deg(hi)}</span><span class="ylab bottom">${deg(lo)}</span>
+        <i class="cursor" ${cursor}></i>
+      </div>
+      <div class="xlab"><span>${clock(t0)}</span><span class="readout${reading ? " on" : ""}">${reading ? esc(reading.text) : "Touch the graph for the readings"}</span><span>now</span></div>
+      <div class="legend"><span><i style="background:var(--cm-heat-2)"></i>Pit</span>
+        ${steps.length ? `<span><i style="background:var(--cm-ok)"></i>Target${band ? ` ± ${Math.round(band)}°` : ""}</span>` : ""}</div></div>`;
+  }
+
+  /* The reading nearest a time, and the target then. */
+  _pitReading(series, t) {
+    const readings = series.temp.filter((p) => p[1] !== null);
+    if (!readings.length) return null;
+    const near = readings.reduce((best, p) => (Math.abs(p[0] - t) < Math.abs(best[0] - t) ? p : best));
+    const step = series.steps.find((s) => near[0] >= s[0] && near[0] <= s[1]);
+    return { t: near[0], text: `${clock(near[0])} · pit ${deg(near[1])}${step ? ` · target ${deg(step[2])}` : ""}` };
+  }
+
+  /* The readings under the finger, written in place so the card is not drawn again for each move. */
+  _scrub(event) {
+    const plot = event.target.closest && event.target.closest(".plot[data-pit]");
+    if (!plot) return;
+    const pit = (this._pits || []).find((item) => item.id === plot.dataset.pit);
+    if (!pit) return;
+    const series = this._pitSeries(pit, num(this._state(pit.ids.pit_temperature)?.state), num(this._state(pit.ids.pit_target)?.state));
+    if (!series) return;
+    const box = plot.getBoundingClientRect();
+    const fraction = Math.max(0, Math.min(1, (event.clientX - box.left) / box.width));
+    const reading = this._pitReading(series, series.t0 + fraction * (series.t1 - series.t0));
+    if (!reading) return;
+    this._scrubbed[pit.id] = reading.t;
+    const cursor = plot.querySelector(".cursor");
+    cursor.hidden = false;
+    cursor.style.left = `${(((reading.t - series.t0) / (series.t1 - series.t0)) * 100).toFixed(2)}%`;
+    const readout = plot.parentElement.querySelector(".readout");
+    readout.textContent = reading.text;
+    readout.classList.add("on");
   }
 
   _render() {
