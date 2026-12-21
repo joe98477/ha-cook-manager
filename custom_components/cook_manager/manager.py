@@ -100,9 +100,22 @@ except ImportError:  # Home Assistant before the converter was split off
     TemperatureDeltaConverter = None  # type: ignore[assignment,misc]
 
 NOTIFICATION_CLEARED = "mobile_app_notification_cleared"
-NOTICE_SECONDS = 5 * 60
-NOTICE_SECONDS_NEAR = 60
-NOTICE_NEAR_SECONDS = 30 * 60
+# A cook's live notification is pushed again when what it shows has changed, at most this often...
+LIVE_SECONDS = 60
+# ...when the finish time has moved by this much or this share of the time left, whichever is
+# more (the phone counts down to it by itself; an estimate hours out moves about)...
+LIVE_FINISH_SHIFT = 120
+LIVE_FINISH_SHARE = 0.1
+# ...when the grill has moved this far from what was last sent, so a wavering degree is not news...
+LIVE_GRILL_MOVE = 5.0
+# ...and the meat by each degree in the last stretch, by every second one before it.
+LIVE_MEAT_NEAR = 10.0
+# The Home Assistant app allows 500 pushes a day per phone through its cloud relay (resetting at
+# midnight UTC). Past this many a phone's live notifications slow down, past the second they stop;
+# alerts are always sent.
+LIVE_BUDGET_SLOW = 400
+LIVE_BUDGET_STOP = 470
+LIVE_SLOW_SECONDS = 5 * 60
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -139,9 +152,11 @@ class Slot:
     alerts: list[str] | None = None  # alert switches for this cook; None = the setup default
     started_by: str | None = None  # Home Assistant user id of whoever started the cook
     cook: Cook | None = None
-    # The alert now showing on the phones, kept up to date while the cook runs:
-    # event, at, sent (the status line last sent) and sent_at.
+    # The cook's live notification on the phones, kept up to date while the cook runs: event (the
+    # last alert, or None), at (its time), sent (the status last sent, to compare), sent_at,
+    # finish (the time the phone counts down to, or None).
     notice: dict[str, Any] | None = None
+    notice_dismissed: bool = False  # swiped away: not put back until the next alert
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -274,6 +289,8 @@ class CookManager:
         self.controller_entities: list[str] = list(options.get(CONF_CONTROLLERS, []))
         self.notify_services: list[str] = list(options.get(CONF_NOTIFY, []))
         self.notify_url: str = (options.get(CONF_NOTIFY_URL) or "").strip()
+        # Pushes sent to each phone today (UTC): service -> (date, count). For the app's daily limit.
+        self._pushes: dict[str, tuple[str, int]] = {}
         self.default_alerts: list[str] = [
             key for key in options.get(CONF_ALERTS, DEFAULT_ALERTS) if key in ALERT_GROUPS
         ]
@@ -1177,6 +1194,7 @@ class CookManager:
         )
         slot.cook = cook
         slot.notice = None
+        slot.notice_dismissed = False
         events = cook.start(time.time())
         await self._async_handle_events(slot, events)
         if slot.controller and stages[0].grill_temp is None and cook.grill_target is not None:
@@ -1476,7 +1494,14 @@ class CookManager:
             services.extend(name for name in found if name not in services)
         return services or everyone
 
+    def pushes_today(self, service: str) -> int:
+        day, count = self._pushes.get(service, ("", 0))
+        return count if day == dt_util.utcnow().date().isoformat() else 0
+
     async def _async_send(self, service: str, payload: dict[str, Any]) -> None:
+        if service.startswith("mobile_app_") and payload.get("message") != "clear_notification":
+            # Notification commands (clearing one) do not count towards the app's limit.
+            self._pushes[service] = (dt_util.utcnow().date().isoformat(), self.pushes_today(service) + 1)
         try:
             await self.hass.services.async_call("notify", service, payload, blocking=False)
         except HomeAssistantError as err:
@@ -1490,48 +1515,104 @@ class CookManager:
         icon, emoji = CATEGORY_STYLE.get(recipe.category, DEFAULT_STYLE)
         return recipe.icon or icon, recipe.emoji or emoji
 
-    async def _async_notify(
-        self, slot: Slot, cook: Cook | None, event: CookEvent, status: str | None = None
-    ) -> None:
-        """One notification per cook that updates in place on phones; plain text elsewhere.
+    def _live(self, cook: Cook, now: float) -> tuple[dict[str, Any], float | None]:
+        """What keeps a phone's notification live: Android's Live Update (iOS: Live Activity), a
+        clock counting down to the finish on the phone itself, a progress bar, and the meat
+        temperature in the status bar chip when there is nothing to count down to.
 
-        With `status` it is the same alert again with where the cook now stands above it: sent
-        to phones only, and without sound.
+        Returns the data and the time counted down to (None when there is none).
+        """
+        data: dict[str, Any] = {"live_update": True, "sticky": "true"}
+        if not cook.active:
+            data["progress"] = -1  # done: no bar
+            return data, None
+        left = cook.remaining_seconds(now)
+        counting = left is not None and not (cook.awaiting_pull or cook.waiting or cook.off_heat or cook.stalled)
+        progress = cook.progress()
+        stage = cook.stage
+        if cook.status == CookStatus.RESTING and left is not None and stage is not None and stage.until_value:
+            progress = 100.0 * (1.0 - left / (float(stage.until_value) * 60.0))
+        if progress is not None:
+            data.update({"progress": int(round(min(max(progress, 0.0), 100.0))), "progress_max": 100})
+        else:
+            data["progress"] = -1
+        finish = None
+        if counting:
+            finish = float(round(now + left))
+            data.update({"chronometer": True, "when": int(finish)})
+        meat = cook.meat_text()
+        if meat is not None:
+            data["critical_text"] = meat  # the chip; the clock takes its place while it counts down
+        return data, finish
+
+    @staticmethod
+    def _live_key(cook: Cook, now: float) -> str | None:
+        """What a live notification says, less the time and the grill: changed, it is news."""
+        far = cook.meat is not None and not cook.timed and cook.meat < cook.pull_temp - LIVE_MEAT_NEAR
+        return cook.status_line(now, with_time=False, with_grill=False, meat_step=2 if far else None)
+
+    async def _async_notify(
+        self, slot: Slot, cook: Cook | None, event: CookEvent | None, *, refresh: bool = False
+    ) -> None:
+        """One notification per cook, live on phones and updated in place; plain text elsewhere.
+
+        `event` is a new alert, which sounds. With `refresh` it is the cook's live notification
+        brought up to date without a sound, under it the last alert (if any) with its time.
         """
         name = cook.name if cook else slot.name or f"Cook {slot.index}"
-        message = event.message
-        if message.startswith(f"{name}: "):
-            message = message[len(name) + 2 :]
-        message = message[:1].upper() + message[1:]
-        urgent = event.type in URGENT_EVENTS
+        now = time.time()
+        alert = None
+        if event is not None:
+            alert = event.message
+            if alert.startswith(f"{name}: "):
+                alert = alert[len(name) + 2 :]
+            alert = alert[:1].upper() + alert[1:]
+        urgent = event is not None and event.type in URGENT_EVENTS and not refresh
         icon, emoji = self._notify_style(cook)
         pit = self.pit_of(slot)
-        now = time.time()
-        if status is None:
-            slot.notice = {"event": event, "at": now, "sent": None, "sent_at": now}
-        elif slot.notice is not None:
-            at = dt_util.as_local(dt_util.utc_from_timestamp(slot.notice["at"]))
-            message = f"{status}\n{message} ({at.strftime('%I:%M %p').lstrip('0').lower()})"
-            slot.notice.update(sent=status, sent_at=now)
+        if not refresh or slot.notice is None:
+            slot.notice = {"event": event, "at": now, "sent": None, "sent_at": now, "finish": None}
+        if not refresh:
+            slot.notice_dismissed = False
+        notice = slot.notice
+        live: dict[str, Any] = {}
+        finish = None
+        status = None
+        if cook is not None:
+            live, finish = self._live(cook, now)
+            status = cook.status_line(now, with_time=finish is None)
+            notice.update(sent=self._live_key(cook, now), grill=cook.grill, sent_at=now, finish=finish)
+        last = notice["event"]
+        if refresh and last is not None:
+            at = dt_util.as_local(dt_util.utc_from_timestamp(notice["at"]))
+            text = last.message
+            text = text[len(name) + 2 :] if text.startswith(f"{name}: ") else text
+            alert = f"{text[:1].upper()}{text[1:]} ({at.strftime('%I:%M %p').lstrip('0').lower()})"
+        # An alert leads with itself; an update leads with where the cook stands.
+        lines = [alert, status] if not refresh else [status, alert]
+        phone_message = "\n".join(line for line in lines if line) or name
         for service in self.recipients(slot):
-            payload: dict[str, Any] = {"title": name, "message": message}
-            if status is not None and not service.startswith("mobile_app_"):
-                continue
             if service.startswith("mobile_app_"):
-                payload["title"] = f"{emoji} {name}" + (f" · {pit.name}" if pit else "")
-                data = self._phone_data(f"cook_manager_{slot.index}", icon, urgent and status is None)
-                if status is not None:
-                    # An update of what is already showing: no sound, no screen waking.
+                if refresh and self.pushes_today(service) >= LIVE_BUDGET_STOP:
+                    continue
+                title = f"{emoji} {name}" + (f" · {pit.name}" if pit else "")
+                data = self._phone_data(f"cook_manager_{slot.index}", icon, urgent)
+                data.update(live)
+                if refresh or event is None:
+                    # An update of what is already showing: no sound, no screen waking, and on the
+                    # channel the last alert used, so Android updates it rather than posting anew.
+                    kept = last is not None and last.type in URGENT_EVENTS
                     data.update(
                         {
-                            "channel": "Cook alerts" if urgent else "Cook updates",
-                            "importance": "high" if urgent else "default",
+                            "channel": "Cook alerts" if kept else "Cook updates",
+                            "importance": "high" if kept else "default",
                             "alert_once": True,
                             "push": {"interruption-level": "passive"},
                         }
                     )
-                payload["data"] = data
-            await self._async_send(service, payload)
+                await self._async_send(service, {"title": title, "message": phone_message, "data": data})
+            elif alert is not None and not refresh:
+                await self._async_send(service, {"title": name, "message": alert})
 
     def _phone_data(self, tag: str, icon: str, urgent: bool) -> dict[str, Any]:
         """What a phone with the Home Assistant app is sent besides the title and the message."""
@@ -1588,22 +1669,43 @@ class CookManager:
                 )
 
     async def _async_refresh_notification(self, slot: Slot, now: float) -> None:
-        """Keep the cook's notification up to date: the latest alert with the readings as they are now.
+        """Keep the cook's live notification up to date from its start to its end.
 
-        Every minute in the last half hour of the cook or of the rest, every five minutes before
-        that, and only when what it says has changed. Phones get a limited number of pushes a day.
+        Pushed when what it shows has changed (the meat by a degree near the end and by two
+        before it, the grill by five, the state, the finish time by two minutes or a tenth of the time left), at most once a minute. The time left needs no
+        pushes: the phone counts it down. A phone near the app's daily limit is updated less
+        often, then not at all, so the alerts still get through.
         """
         cook, notice = slot.cook, slot.notice
-        if cook is None or notice is None or not cook.active:
+        if cook is None or not cook.active or slot.notice_dismissed:
             return
-        left = cook.remaining_seconds(now)
-        every = NOTICE_SECONDS_NEAR if left is not None and left <= NOTICE_NEAR_SECONDS else NOTICE_SECONDS
+        phones = [service for service in self.recipients(slot) if service.startswith("mobile_app_")]
+        if not phones:
+            return
+        if notice is None:  # just started, or Home Assistant has restarted
+            await self._async_notify(slot, cook, None, refresh=True)
+            return
+        used = max(self.pushes_today(service) for service in phones)
+        if used >= LIVE_BUDGET_STOP:
+            return
+        every = LIVE_SLOW_SECONDS if used >= LIVE_BUDGET_SLOW else LIVE_SECONDS
         if now - notice["sent_at"] < every:
             return
-        status = cook.status_line(now)
-        if status is None or status == notice["sent"]:
+        _, finish = self._live(cook, now)
+        before = notice.get("finish")
+        moved = (finish is None) != (before is None) or (
+            finish is not None
+            and before is not None
+            and abs(finish - before) >= max(LIVE_FINISH_SHIFT, LIVE_FINISH_SHARE * (finish - now))
+        )
+        grill, sent_grill = cook.grill, notice.get("grill")
+        if grill is not None and sent_grill is not None:
+            moved = moved or abs(grill - sent_grill) >= LIVE_GRILL_MOVE
+        else:
+            moved = moved or (grill is None) != (sent_grill is None)
+        if not moved and self._live_key(cook, now) == notice["sent"]:
             return
-        await self._async_notify(slot, cook, notice["event"], status)
+        await self._async_notify(slot, cook, notice["event"], refresh=True)
 
     @callback
     def _on_notification_cleared(self, event: Event) -> None:
@@ -1612,6 +1714,7 @@ class CookManager:
         for slot in self.slots:
             if tag == f"cook_manager_{slot.index}":
                 slot.notice = None
+                slot.notice_dismissed = True
 
     async def _async_clear_notification(self, slot: Slot) -> None:
         """The cook is over: take its notification off the phones."""
