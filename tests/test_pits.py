@@ -103,11 +103,14 @@ def pit_alerts(calls: list) -> list[dict]:
 
 
 def cook_alerts(calls: list, slot: int) -> list[dict]:
+    """The alerts a cook sent to a phone: the pushes that sound, not its live notification's updates."""
     tag = f"cook_manager_{slot}"
     return [
-        call.data
+        {**call.data, "message": call.data["message"].split("\n")[0]}
         for call in calls
-        if call.data.get("data", {}).get("tag") == tag and call.data["message"] != "clear_notification"
+        if call.data.get("data", {}).get("tag") == tag
+        and call.data["message"] != "clear_notification"
+        and not call.data["data"].get("alert_once")
     ]
 
 

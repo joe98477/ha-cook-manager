@@ -404,11 +404,18 @@ class Cook:
             return None
         return max(self.eta_seconds - (now - self.eta_at), 0.0)
 
-    def status_line(self, now: float) -> str | None:
-        """Where the cook stands, in one line: for a notification that is kept up to date."""
+    def status_line(
+        self, now: float, *, with_time: bool = True, with_grill: bool = True, meat_step: int | None = None
+    ) -> str | None:
+        """Where the cook stands, in one line: for a notification that is kept up to date.
+
+        Without `with_time` the time left is left out (a phone counting it down shows it).
+        Without `with_grill`, and with the meat in steps of `meat_step`, it is a line to compare
+        for whether there is news.
+        """
         if not self.active:
             return None
-        left = self.remaining_seconds(now)
+        left = self.remaining_seconds(now) if with_time else None
         if left is None:
             time_left = None
         else:
@@ -416,6 +423,8 @@ class Cook:
             time_left = f"{minutes} min" if minutes < 90 else f"{minutes // 60} h {minutes % 60:02d} min"
         seen = self.meat is not None and not self.probe_lost and not self.probe_out
         meat = f"{self._t(self.meat)}°" if seen else None
+        if seen and meat_step:
+            meat = f"{int(float(self._t(self.meat)) // meat_step * meat_step)}°"
         if self.status == CookStatus.RESTING:
             parts = [f"Resting, {time_left} left" if time_left else "Resting"]
             if meat:
@@ -425,7 +434,7 @@ class Cook:
             parts = [f"{time_left} left" if time_left else "Cooking"]
             if meat:
                 parts.append(f"meat {meat}")
-            if self.grill is not None:
+            if self.grill is not None and with_grill:
                 parts.append(f"grill {self._t(self.grill)}°")
             return " · ".join(parts)
         if meat is None:
@@ -443,9 +452,15 @@ class Cook:
             elif time_left:
                 first += f", about {time_left}"
         parts = [first]
-        if self.grill is not None and not (self.grill_follows_meat and (self.waiting or self.off_heat)):
+        if with_grill and self.grill is not None and not (self.grill_follows_meat and (self.waiting or self.off_heat)):
             parts.append(f"grill {self._t(self.grill)}°")
         return " · ".join(parts)
+
+    def meat_text(self) -> str | None:
+        """The meat temperature as shown, while the probe is in the meat."""
+        if self.meat is None or self.probe_lost or self.probe_out:
+            return None
+        return f"{self._t(self.meat)}°"
 
     def _timed_stage(self, stage: Stage | None) -> bool:
         """The stage of a cook by the clock that runs for its minutes."""

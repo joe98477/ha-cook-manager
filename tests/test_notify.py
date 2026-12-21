@@ -94,9 +94,13 @@ async def test_alerts_go_to_whoever_started_the_cook(hass: HomeAssistant) -> Non
         # No recipe, so no rest: "reached", then "done" once it is off, on the same notification.
         reached, done = (call.data for call in calls["zach"][-2:])
         assert done["message"] == "Done" and done["data"]["tag"] == "cook_manager_1"
+        assert done["data"]["live_update"] is True and done["data"]["progress"] == -1
         assert reached["title"] == "🔥 Chicken"  # no recipe: the general icon
         assert reached["data"]["notification_icon"] == "mdi:grill"
-        assert reached["message"] == "Reached 71°, take it off"
+        # The alert first, where the cook stands under it.
+        assert reached["message"] == "Reached 71°, take it off\nMeat 71° of 70°, take it off"
+        assert "alert_once" not in reached["data"] and "chronometer" not in reached["data"]
+        assert reached["data"]["critical_text"] == "71°"
         assert reached["data"]["tag"] == "cook_manager_1"
         assert reached["data"]["channel"] == "Cook alerts"
         assert reached["data"]["push"] == {"interruption-level": "time-sensitive"}
@@ -117,7 +121,8 @@ async def test_alerts_go_to_whoever_started_the_cook(hass: HomeAssistant) -> Non
         )
         assert manager.slots[0].started_by == joe.id
         await reach_target(hass, manager, clock)
-        assert [call.data["message"] for call in calls["joe"]] == ["Reached 71°, take it off", "Done"]
+        sounding = [call.data["message"].split("\n")[0] for call in calls["joe"] if not call.data["data"].get("alert_once")]
+        assert sounding == ["Reached 71°, take it off", "Done"]
 
 
 async def test_everyone_one_person_and_fallback(hass: HomeAssistant) -> None:
@@ -166,7 +171,8 @@ async def test_everyone_one_person_and_fallback(hass: HomeAssistant) -> None:
             context=Context(user_id="user-zach"),
         )
         await reach_target(hass, manager, clock)
-        assert [len(calls[key]) for key in ("zach", "joe", "house")] == [2, 2, 2]
+        # Phones also get the cook's live notification from its start; the house list only alerts.
+        assert [len(calls[key]) for key in ("zach", "joe", "house")] == [3, 3, 2]
 
 
 async def test_alert_switches_for_one_cook(hass: HomeAssistant) -> None:
@@ -202,16 +208,17 @@ async def test_alert_switches(hass: HomeAssistant) -> None:
     assert [call.data["message"] for call in calls["house"]] == ["Done"]
 
 
-async def test_the_notification_is_kept_up_to_date(hass: HomeAssistant) -> None:
+async def test_the_notification_is_live_from_start_to_end(hass: HomeAssistant) -> None:
     hass.states.async_set("sensor.grill", "150", TEMP)
     entry, calls = await setup(hass, probes=["sensor.probe_a", "sensor.grill"])
     manager = entry.runtime_data
     clock = {"now": 1_000_000.0}
 
-    async def run(seconds: int, meat: float, grill: float) -> None:
+    async def run(seconds: int, meat: float, grill: float, rise: float = 0.0) -> None:
         for _ in range(seconds // 15):
             clock["now"] += 15
-            hass.states.async_set("sensor.probe_a", str(meat), TEMP)
+            meat += rise
+            hass.states.async_set("sensor.probe_a", str(round(meat, 2)), TEMP)
             hass.states.async_set("sensor.grill", str(grill), TEMP)
             await manager._async_tick()
         await hass.async_block_till_done()
@@ -224,35 +231,94 @@ async def test_the_notification_is_kept_up_to_date(hass: HomeAssistant) -> None:
             blocking=True,
             context=Context(user_id="user-zach"),
         )
-        # Nothing is sent until there is an alert to keep up to date.
-        await run(600, 30, 150)
-        sent = len(calls["zach"])
-        await run(600, 30, 100)  # the grill drops out of its band: an alert
-        alert = calls["zach"][sent].data
-        assert alert["message"].startswith("Grill low at 100°")
-        assert "alert_once" not in alert["data"]
-
-        await run(360, 30, 140)
-        update = calls["zach"][-1].data
-        first, second = update["message"].split("\n")
-        assert first.startswith("Meat 30° of 70°") and first.endswith(" · grill 140°")
-        assert second.startswith("Grill low at 100°") and second.endswith("m)")
-        assert update["title"] == alert["title"] and update["data"]["tag"] == "cook_manager_1"
-        assert update["data"]["alert_once"] is True
-        assert update["data"]["push"] == {"interruption-level": "passive"}
-        assert update["data"]["channel"] == alert["data"]["channel"]
+        # On the phone from the start, without a sound.
+        await run(15, 30, 150)
+        first = calls["zach"][-1].data
+        assert first["title"] == "🔥 Chicken" and first["data"]["tag"] == "cook_manager_1"
+        assert first["data"]["live_update"] is True and first["data"]["alert_once"] is True
+        assert first["data"]["push"] == {"interruption-level": "passive"}
+        assert first["message"].startswith("Meat 30° of 70°") and first["data"]["critical_text"] == "30°"
         assert calls["house"] == []
 
-        # Nothing has changed: nothing is sent.
+        # Nothing has changed: nothing more is sent.
         count = len(calls["zach"])
-        await run(600, 30, 140)
+        await run(600, 30, 150)
         assert len(calls["zach"]) == count
 
+        # Rising: once there is a time to the finish the phone counts down to it by itself, and
+        # the line no longer says it. Each degree is news, at most once a minute.
+        await run(600, 30, 150, rise=0.05)  # 1 degree in 5 minutes, 30 to 32
+        assert len(calls["zach"]) - count <= 10
+        live = calls["zach"][-1].data
+        assert live["data"]["chronometer"] is True
+        assert abs(live["data"]["when"] - clock["now"] - manager.slots[0].cook.remaining_seconds(clock["now"])) < 120
+        assert "about" not in live["message"] and 0 <= live["data"]["progress"] < 10
+        assert live["data"]["progress_max"] == 100
+
+        # A grill wavering by a degree is not news.
+        count = len(calls["zach"])
+        meat = float(hass.states.get("sensor.probe_a").state)
+        hass.states.async_set("sensor.probe_a", str(round(meat)), TEMP)
+        await run(15, round(meat), 150)
+        count = len(calls["zach"])
+        for grill in (151, 149, 151, 150) * 3:
+            await run(60, round(meat), grill)
+        # What is sent is for the estimate moving with the meat held still, not for the grill.
+        sent = [call.data["data"]["when"] for call in calls["zach"][count - 1 :]]
+        assert len(sent) <= 3 and all(abs(b - a) > 600 for a, b in zip(sent, sent[1:]))
+        count = len(calls["zach"])
+
+        # An alert sounds, on the same notification, and leads with itself.
+        await run(600, round(meat), 100)  # the grill drops out of its band
+        alert = next(call.data for call in calls["zach"][count:] if not call.data["data"].get("alert_once"))
+        assert alert["message"].startswith("Grill low at 100°") and alert["data"]["tag"] == "cook_manager_1"
+        assert alert["data"]["live_update"] is True
+        # Updates after it lead with the cook, the alert under it with its time.
+        await run(360, round(meat), 140)
+        update = calls["zach"][-1].data
+        top, under = update["message"].split("\n")
+        assert top.startswith(f"Meat {round(meat)}° of 70°") and top.endswith(" · grill 140°")
+        assert under.startswith("Grill low at 100°") and under.endswith("m)")
+        assert update["data"]["channel"] == alert["data"]["channel"] and update["data"]["alert_once"] is True
+
         # Swiped away on the phone: it stays away until the next alert.
-        await run(15, 33, 140)
-        assert len(calls["zach"]) == count + 1  # the meat moved: an update
-        count += 1
+        count = len(calls["zach"])
         hass.bus.async_fire("mobile_app_notification_cleared", {"tag": "cook_manager_1"})
         await hass.async_block_till_done()
-        await run(600, 35, 140)
+        await run(600, 50, 140)
         assert len(calls["zach"]) == count
+
+
+async def test_a_phone_near_its_daily_limit_gets_fewer_updates(hass: HomeAssistant) -> None:
+    entry, calls = await setup(hass)
+    manager = entry.runtime_data
+    clock = {"now": 1_000_000.0}
+    with patch("custom_components.cook_manager.manager.time.time", side_effect=lambda: clock["now"]):
+        await hass.services.async_call(
+            DOMAIN, "start_cook", {"slot": 1, "probe": "sensor.probe_a", "target": 70}, blocking=True,
+            context=Context(user_id="user-zach"),
+        )
+
+        async def climb(minutes: int, meat: float) -> float:
+            for _ in range(minutes * 4):
+                clock["now"] += 15
+                meat += 0.25  # a degree a minute: news every minute
+                hass.states.async_set("sensor.probe_a", str(meat), TEMP)
+                await manager._async_tick()
+            await hass.async_block_till_done()
+            return meat
+
+        meat = await climb(10, 20.0)
+        assert 5 <= len(calls["zach"]) <= 11  # every second degree this far from 70
+        # 400 pushes already today: every five minutes.
+        manager._pushes["mobile_app_zach_phone"] = (manager._pushes["mobile_app_zach_phone"][0], 400)
+        count = len(calls["zach"])
+        meat = await climb(10, meat)
+        assert len(calls["zach"]) - count == 2
+        # 470: no more updates, but the alerts still go.
+        manager._pushes["mobile_app_zach_phone"] = (manager._pushes["mobile_app_zach_phone"][0], 470)
+        count = len(calls["zach"])
+        meat = await climb(5, meat)
+        assert len(calls["zach"]) == count
+        await reach_target(hass, manager, clock)
+        assert [call.data["message"].split("\n")[0] for call in calls["zach"][count:]] == ["Reached 71°, take it off", "Done"]
