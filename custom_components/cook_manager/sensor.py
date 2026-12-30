@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import time
 from datetime import datetime, timedelta
+import time
 from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
@@ -13,9 +13,9 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from . import CookManagerConfigEntry
+from .const import IKAMAND_CHANNELS, PIT_OFF
 from .engine import CookStatus
 from .engine.pit import PIT_HEATING, PIT_HIGH, PIT_IDLE, PIT_LOW, PIT_READY
-from .const import IKAMAND_CHANNELS, PIT_OFF
 from .entity import HubEntity, IkamandEntity, PitEntity, SlotEntity
 from .ikamand import Ikamand
 from .manager import CookManager, Pit, Slot

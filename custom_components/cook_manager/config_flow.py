@@ -4,28 +4,27 @@ from __future__ import annotations
 
 from typing import Any
 
-import voluptuous as vol
-
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import selector
+import voluptuous as vol
 
 from .const import (
     ALERT_GROUPS,
     CONF_ALERTS,
-    CONF_NOTIFY_URL,
-    DEFAULT_ALERTS,
     CONF_CONTROLLERS,
     CONF_GRILL_TOLERANCE,
     CONF_IGNORED,
     CONF_IKAMAND,
     CONF_LINKS,
     CONF_NOTIFY,
+    CONF_NOTIFY_URL,
     CONF_PITS,
     CONF_PRE_ALERT,
     CONF_PROBES,
     CONF_SLOTS,
     CONF_STALE,
+    DEFAULT_ALERTS,
     DEFAULT_GRILL_TOLERANCE,
     DEFAULT_IGNORED,
     DEFAULT_PRE_ALERT,
@@ -33,7 +32,6 @@ from .const import (
     DEFAULT_STALE,
     DOMAIN,
 )
-
 from .manager import parse_pits
 
 TITLE = "Cook Manager"

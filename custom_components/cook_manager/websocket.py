@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-import voluptuous as vol
-
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+import voluptuous as vol
 
 from .const import DOMAIN
 
@@ -61,9 +60,7 @@ async def ws_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnect
     connection.send_result(msg["id"], {"cooks": manager.history_list()})
 
 
-@websocket_api.websocket_command(
-    {vol.Required("type"): f"{DOMAIN}/new_cook", vol.Optional("pit"): vol.Any(None, str)}
-)
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/new_cook", vol.Optional("pit"): vol.Any(None, str)})
 @websocket_api.async_response
 async def ws_new_cook(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     """A slot for a new cook, cleared of what the last one left in it, in the pit asked for."""
@@ -81,9 +78,7 @@ async def ws_new_cook(hass: HomeAssistant, connection: websocket_api.ActiveConne
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/release_cook", vol.Required("slot"): int})
 @websocket_api.async_response
-async def ws_release_cook(
-    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
-) -> None:
+async def ws_release_cook(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     """Give a slot back once its cook is over."""
     manager = _manager(hass)
     if manager is None:

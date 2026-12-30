@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import logging
-import math
-import re
-import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
+import json
+import logging
+import math
 from pathlib import Path
+import re
+import time
 from typing import Any
-
-import yaml
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
@@ -30,38 +28,35 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.helpers.storage import Store
-from homeassistant.util.unit_conversion import TemperatureConverter
 from homeassistant.util import dt as dt_util, slugify
+from homeassistant.util.unit_conversion import TemperatureConverter
+import yaml
 
 from .const import (
-    CONF_CONTROLLERS,
-    COOK_RECORD_DIR,
-    CONF_GRILL_TOLERANCE,
     ALERT_GROUPS,
-    CONF_ALERTS,
-    CONF_IGNORED,
     CATEGORY_STYLE,
-    CONF_NOTIFY_URL,
-    DEFAULT_STYLE,
-    NOTIFY_COLOR,
-    DEFAULT_ALERTS,
-    NOTIFY_ALL,
-    NOTIFY_STARTER,
-    URGENT_EVENTS,
+    CONF_ALERTS,
+    CONF_CONTROLLERS,
+    CONF_GRILL_TOLERANCE,
+    CONF_IGNORED,
     CONF_IKAMAND,
     CONF_LINKS,
     CONF_NOTIFY,
+    CONF_NOTIFY_URL,
     CONF_PITS,
     CONF_PRE_ALERT,
     CONF_PROBES,
     CONF_SLOTS,
     CONF_STALE,
+    COOK_RECORD_DIR,
+    DEFAULT_ALERTS,
     DEFAULT_GRILL_TARGET,
     DEFAULT_GRILL_TOLERANCE,
     DEFAULT_IGNORED,
     DEFAULT_PRE_ALERT,
     DEFAULT_SLOTS,
     DEFAULT_STALE,
+    DEFAULT_STYLE,
     DEFAULT_TARGET,
     DOMAIN,
     EVENT_COOK,
@@ -71,6 +66,9 @@ from .const import (
     IKAMAND_PREFIX,
     LINK_DOCKED_CLASSES,
     LINK_GRACE_SECONDS,
+    NOTIFY_ALL,
+    NOTIFY_COLOR,
+    NOTIFY_STARTER,
     OPTION_MANUAL,
     OPTION_NONE,
     OPTION_STANDARD,
@@ -79,6 +77,7 @@ from .const import (
     STORAGE_KEY,
     STORAGE_VERSION,
     TICK_SECONDS,
+    URGENT_EVENTS,
     USER_RECIPE_DIR,
 )
 from .engine import (
@@ -321,9 +320,7 @@ class CookManager:
 
         # iKamands that Cook Manager talks to itself. Their pit and food probes join the
         # probe pool and each one is a grill controller, under ids like "ikamand:<host>:pit".
-        self.ikamands: dict[str, Ikamand] = {
-            host: Ikamand(host) for host in parse_hosts(options.get(CONF_IKAMAND))
-        }
+        self.ikamands: dict[str, Ikamand] = {host: Ikamand(host) for host in parse_hosts(options.get(CONF_IKAMAND))}
         self.probe_sources: list[str] = [
             *self.probe_entities,
             *(f"{IKAMAND_PREFIX}{host}:{channel}" for host in self.ikamands for channel in IKAMAND_CHANNELS),
@@ -377,9 +374,7 @@ class CookManager:
         watched = sorted(set(self.probe_entities) | set(self.controller_entities) | set(self.link_entities))
         if watched:
             self._unsubs.append(async_track_state_change_event(self.hass, watched, self._on_source_change))
-        self._unsubs.append(
-            async_track_time_interval(self.hass, self._async_tick, timedelta(seconds=TICK_SECONDS))
-        )
+        self._unsubs.append(async_track_time_interval(self.hass, self._async_tick, timedelta(seconds=TICK_SECONDS)))
         self._unsubs.append(self.hass.bus.async_listen(NOTIFICATION_CLEARED, self._on_notification_cleared))
         if self.ikamands:
             # A cook that was running keeps its grill target on the controller.
@@ -392,9 +387,7 @@ class CookManager:
                 if device is not None and pit.active:
                     device.want(pit.target)
             self._unsubs.append(
-                async_track_time_interval(
-                    self.hass, self._async_poll_ikamands, timedelta(seconds=IKAMAND_POLL_SECONDS)
-                )
+                async_track_time_interval(self.hass, self._async_poll_ikamands, timedelta(seconds=IKAMAND_POLL_SECONDS))
             )
             self.entry.async_create_background_task(
                 self.hass, self._async_poll_ikamands(), "cook_manager_ikamand_first_poll"
@@ -513,9 +506,7 @@ class CookManager:
     # ----- probes ---------------------------------------------------------
 
     def _display_temp(self, celsius: float) -> float:
-        return TemperatureConverter.convert(
-            celsius, UnitOfTemperature.CELSIUS, self.hass.config.units.temperature_unit
-        )
+        return TemperatureConverter.convert(celsius, UnitOfTemperature.CELSIUS, self.hass.config.units.temperature_unit)
 
     def _display_delta(self, celsius: float) -> float:
         unit = self.hass.config.units.temperature_unit
@@ -608,10 +599,7 @@ class CookManager:
             if state.attributes.get(ATTR_DEVICE_CLASS) in LINK_DOCKED_CLASSES:
                 if state.state == "on":
                     return True
-            elif (
-                state.state != "on"
-                and (dt_util.utcnow() - state.last_changed).total_seconds() > LINK_GRACE_SECONDS
-            ):
+            elif state.state != "on" and (dt_util.utcnow() - state.last_changed).total_seconds() > LINK_GRACE_SECONDS:
                 return True
         return False
 
@@ -727,9 +715,7 @@ class CookManager:
         labels = self.probe_labels()
         users = self.probe_users(slot=slot, pit=pit)
         if not meat:
-            meat_probes = {
-                other.probe for other in self.slots if other.cook is not None and other.cook.active
-            }
+            meat_probes = {other.probe for other in self.slots if other.cook is not None and other.cook.active}
             users = {entity_id: by for entity_id, by in users.items() if entity_id in meat_probes}
         options = [OPTION_NONE]
         for entity_id in self.probe_sources:
@@ -1377,9 +1363,7 @@ class CookManager:
                 # go to whoever starts it. What was set up stays, for cooking the same again.
                 slot.notify = [NOTIFY_STARTER]
                 slot.claimed_at = None
-            elif event.notify and any(
-                event.type in ALERT_GROUPS[key] for key in self.slot_alerts(slot)
-            ):
+            elif event.notify and any(event.type in ALERT_GROUPS[key] for key in self.slot_alerts(slot)):
                 await self._async_notify(slot, cook, event)
 
     async def _async_record_cook(self, slot: Slot, cook: Cook) -> None:
@@ -1596,7 +1580,7 @@ class CookManager:
         if cook.status == CookStatus.RESTING and left is not None and stage is not None and stage.until_value:
             progress = 100.0 * (1.0 - left / (float(stage.until_value) * 60.0))
         if progress is not None:
-            data.update({"progress": int(round(min(max(progress, 0.0), 100.0))), "progress_max": 100})
+            data.update({"progress": round(min(max(progress, 0.0), 100.0)), "progress_max": 100})
         else:
             data["progress"] = -1
         finish = None
@@ -1735,9 +1719,10 @@ class CookManager:
         """Keep the cook's live notification up to date from its start to its end.
 
         Pushed when what it shows has changed (the meat by a degree near the end and by two
-        before it, the grill by five, the state, the finish time by two minutes or a tenth of the time left), at most once a minute. The time left needs no
-        pushes: the phone counts it down. A phone near the app's daily limit is updated less
-        often, then not at all, so the alerts still get through.
+        before it, the grill by five, the state, the finish time by two minutes or a tenth of the
+        time left), at most once a minute. The time left needs no pushes: the phone counts it
+        down. A phone near the app's daily limit is updated less often, then not at all, so the
+        alerts still get through.
         """
         cook, notice = slot.cook, slot.notice
         if cook is None or not cook.active or slot.notice_dismissed:

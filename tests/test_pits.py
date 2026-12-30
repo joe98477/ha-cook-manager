@@ -2,11 +2,10 @@
 
 from unittest.mock import patch
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
-
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
 
 from custom_components.cook_manager.const import DOMAIN, EVENT_COOK
 
@@ -151,7 +150,10 @@ async def test_no_pits_is_as_before(hass: HomeAssistant) -> None:
     assert hass.states.get("sensor.kamado_joe") is None
     assert hass.states.get("select.cook_1_pit").attributes["options"] == ["None"]
     await hass.services.async_call(
-        DOMAIN, "start_cook", {"slot": 1, "probe": WIRED[0], "grill_probe": WIRED[1], "grill_target": 150}, blocking=True
+        DOMAIN,
+        "start_cook",
+        {"slot": 1, "probe": WIRED[0], "grill_probe": WIRED[1], "grill_target": 150},
+        blocking=True,
     )
     assert hass.states.get("sensor.cook_1").state == "cooking"
     assert hass.states.get("sensor.cook_1").attributes["pit"] is None
@@ -170,13 +172,20 @@ async def test_a_pit_is_lit_and_watched_before_any_cook(hass: HomeAssistant) -> 
     first, second = clocked(clock)
     with first, second:
         await hass.services.async_call(
-            "select", "select_option", {"entity_id": "select.barrel_smoker_pit_probe", "option": "BBQ 1 Probe 1"}, blocking=True
+            "select",
+            "select_option",
+            {"entity_id": "select.barrel_smoker_pit_probe", "option": "BBQ 1 Probe 1"},
+            blocking=True,
         )
         await hass.services.async_call(
             "number", "set_value", {"entity_id": "number.barrel_smoker_target", "value": 120}, blocking=True
         )
         await hass.services.async_call(
-            "switch", "turn_on", {"entity_id": "switch.barrel_smoker_lit"}, blocking=True, context=Context(user_id=sam.id)
+            "switch",
+            "turn_on",
+            {"entity_id": "switch.barrel_smoker_lit"},
+            blocking=True,
+            context=Context(user_id=sam.id),
         )
         await hass.async_block_till_done()
         assert hass.states.get("sensor.barrel_smoker").state == "heating"
@@ -290,7 +299,10 @@ async def test_two_cooks_in_one_pit_share_its_probe_target_and_alerts(hass: Home
 
         # The pit's thermometer is swapped mid-cook: both cooks read the new one.
         await hass.services.async_call(
-            "select", "select_option", {"entity_id": "select.barrel_smoker_pit_probe", "option": "BBQ 1 Probe 2"}, blocking=True
+            "select",
+            "select_option",
+            {"entity_id": "select.barrel_smoker_pit_probe", "option": "BBQ 1 Probe 2"},
+            blocking=True,
         )
         read(hass, WIRED[1], 133)
         await tick(hass, manager, clock)
@@ -463,7 +475,13 @@ async def test_two_fillets_in_one_pit_move_it_to_their_sear_together(hass: HomeA
             await hass.services.async_call(
                 DOMAIN,
                 "start_cook",
-                {"slot": slot, "name": f"Fillet {slot}", "pit": "Barrel smoker", "probe": probe, "recipe": "beef_roast_reverse_sear"},
+                {
+                    "slot": slot,
+                    "name": f"Fillet {slot}",
+                    "pit": "Barrel smoker",
+                    "probe": probe,
+                    "recipe": "beef_roast_reverse_sear",
+                },
                 blocking=True,
             )
         # The first one's slow stage set the pit; the second, starting beside it, left it be.
@@ -614,7 +632,9 @@ async def test_a_timed_cook_outside_any_pit_and_without_a_turn(hass: HomeAssista
         await hass.services.async_call(
             "number", "set_value", {"entity_id": "number.cook_3_cook_time", "value": 0}, blocking=True
         )
-        await hass.services.async_call(DOMAIN, "start_cook", {"slot": 3, "probe": WIRED[3], "target": 60}, blocking=True)
+        await hass.services.async_call(
+            DOMAIN, "start_cook", {"slot": 3, "probe": WIRED[3], "target": 60}, blocking=True
+        )
         assert hass.states.get("sensor.cook_3").attributes["timed"] is False
         assert not manager.slots[2].cook.timed
 

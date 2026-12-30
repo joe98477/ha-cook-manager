@@ -4,11 +4,10 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
-
 from homeassistant.config_entries import SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
 
 from custom_components.cook_manager.const import DOMAIN, EVENT_COOK
 
@@ -57,9 +56,7 @@ async def test_options_flow(hass: HomeAssistant) -> None:
     entry = await setup(hass)
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {**OPTIONS, "slots": 1}
-    )
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {**OPTIONS, "slots": 1})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
     assert hass.states.get("sensor.cook_1") is not None
@@ -105,8 +102,9 @@ async def test_cook_end_to_end(hass: HomeAssistant, hass_ws_client) -> None:
     hass.bus.async_listen(EVENT_COOK, lambda event: events.append(event.data))
 
     clock = {"now": 1_000_000.0}
-    with patch("custom_components.cook_manager.manager.time.time", side_effect=lambda: clock["now"]), patch(
-        "custom_components.cook_manager.sensor.time.time", side_effect=lambda: clock["now"]
+    with (
+        patch("custom_components.cook_manager.manager.time.time", side_effect=lambda: clock["now"]),
+        patch("custom_components.cook_manager.sensor.time.time", side_effect=lambda: clock["now"]),
     ):
         await hass.services.async_call(
             DOMAIN,
@@ -220,8 +218,9 @@ async def test_previous_stage_brings_a_finished_cook_back(hass: HomeAssistant) -
     manager = entry.runtime_data
     climate = async_mock_service(hass, "climate", "set_temperature")
     clock = {"now": 1_000_000.0}
-    with patch("custom_components.cook_manager.manager.time.time", side_effect=lambda: clock["now"]), patch(
-        "custom_components.cook_manager.sensor.time.time", side_effect=lambda: clock["now"]
+    with (
+        patch("custom_components.cook_manager.manager.time.time", side_effect=lambda: clock["now"]),
+        patch("custom_components.cook_manager.sensor.time.time", side_effect=lambda: clock["now"]),
     ):
         await hass.services.async_call(
             DOMAIN,
@@ -297,7 +296,10 @@ async def test_a_finished_cook_leaves_its_slot_by_itself(hass: HomeAssistant) ->
 
     async def cook_to_done(slot: int, pulled: str) -> None:
         await hass.services.async_call(
-            DOMAIN, "start_cook", {"slot": slot, "name": "Thighs", "probe": "sensor.probe_a", "target": 75}, blocking=True
+            DOMAIN,
+            "start_cook",
+            {"slot": slot, "name": "Thighs", "probe": "sensor.probe_a", "target": 75},
+            blocking=True,
         )
         for _ in range(24):
             await tick(15, "50")
@@ -308,8 +310,9 @@ async def test_a_finished_cook_leaves_its_slot_by_itself(hass: HomeAssistant) ->
             await hass.services.async_call(DOMAIN, "next_stage", {"slot": slot}, blocking=True)
         assert hass.states.get(f"sensor.cook_{slot}").state == "done"
 
-    with patch("custom_components.cook_manager.manager.time.time", side_effect=lambda: clock["now"]), patch(
-        "custom_components.cook_manager.sensor.time.time", side_effect=lambda: clock["now"]
+    with (
+        patch("custom_components.cook_manager.manager.time.time", side_effect=lambda: clock["now"]),
+        patch("custom_components.cook_manager.sensor.time.time", side_effect=lambda: clock["now"]),
     ):
         # Probe pulled out: half an hour after it was done the cook is cleared away.
         await cook_to_done(1, "29")

@@ -172,9 +172,7 @@ class RecipeSelect(SlotEntity, SelectEntity):
         return self.manager.recipe_label(self.slot)
 
     async def async_select_option(self, option: str) -> None:
-        recipe_id = next(
-            (rid for rid, label in self.manager.recipe_labels().items() if label == option), None
-        )
+        recipe_id = next((rid for rid, label in self.manager.recipe_labels().items() if label == option), None)
         self.manager.set_recipe(self.slot, recipe_id)
 
 
@@ -197,4 +195,3 @@ class DonenessSelect(SlotEntity, SelectEntity):
         match = next((item for item in recipe.doneness if item.name == option), None)
         if match is not None:
             self.manager.set_doneness(self.slot, match.id)
-

@@ -19,8 +19,8 @@ is going out, or the meat is off the heat.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
+import math
 
 Sample = tuple[float, float | None, float | None]  # (time, meat, grill)
 

@@ -60,7 +60,6 @@ def parse_reply(raw: bytes) -> dict[str, str] | None:
     return {key: values[0] for key, values in parse_qs(body, keep_blank_values=True).items()}
 
 
-
 def _clamp(celsius: float) -> int:
     return max(MIN_TARGET, min(MAX_TARGET, round(celsius)))
 

@@ -2,8 +2,14 @@
 
 import yaml
 
-from custom_components.cook_manager.engine import Cook, CookStatus, PitWatch, build_stages, timed_stages
-from custom_components.cook_manager.engine import cook as cook_mod
+from custom_components.cook_manager.engine import (
+    Cook,
+    CookStatus,
+    PitWatch,
+    build_stages,
+    cook as cook_mod,
+    timed_stages,
+)
 
 from .test_engine import load_builtin, run, types
 
@@ -18,7 +24,7 @@ def test_timed_stages_take_the_rest_from_the_recipe():
     recipes = load_builtin()
     thighs = recipes["chicken_thighs"]
     stages = timed_stages(12, thighs)
-    assert [stage.id for stage in stages][0] == "cook"
+    assert next(stage.id for stage in stages) == "cook"
     assert stages[0].until_value == 12 and not stages[0].rest
     assert len(stages) == 2 and stages[1].rest and stages[1].until_value == thighs.rest_minutes
     # No recipe: the minutes and nothing after.
@@ -197,7 +203,7 @@ def test_pit_watch_follows_the_pit():
     assert watch.state == "heating" and watch.target == 180.0
     events = []
     t = T0
-    for step in range(0, 80):  # 20 minutes, climbing to 182
+    for step in range(80):  # 20 minutes, climbing to 182
         t = T0 + step * 15
         events.extend(watch.update(t, min(20 + step * 3, 182)))
     assert types(events) == ["grill_ready"]
@@ -232,7 +238,7 @@ def test_pit_watch_follows_the_pit():
 def test_pit_watch_with_no_probe_and_a_restart():
     watch = PitWatch(name="Barrel", target=120.0)
     watch.start(T0)
-    for step in range(0, 200):
+    for step in range(200):
         assert watch.update(T0 + step * 15, None) == []
     assert watch.state == "heating" and watch.temperature is None
 
@@ -250,7 +256,7 @@ def test_pit_watch_sees_the_lid():
     watch = PitWatch(name="Kamado", target=180.0)
     watch.start(T0)
     t = T0
-    for step in range(0, 120):
+    for step in range(120):
         t = T0 + step * 15
         watch.update(t, 180.0)
     events = []
@@ -263,11 +269,101 @@ def test_pit_watch_sees_the_lid():
 # The barrel smoker on 21 December, one reading a minute from 15:41: lit with a target of 145,
 # moved to 120 by the reverse-sear roast's slow cook, drifting from 148 down to 132.
 BARREL_2026_12_21 = [
-    146, 146, 146, 148, 128, 141, 143, 143, 142, 145, 146, 147, 145, 146, 148, 148, 147, 146, 147, 147,
-    146, 147, 145, 144, 144, 143, 142, 141, 141, 141, 141, 141, 140, 141, 141, 142, 141, 139, 139, 138,
-    138, 138, 138, 139, 137, 140, 142, 143, 143, 143, 143, 142, 142, 143, 142, 140, 141, 141, 141, 140,
-    142, 143, 142, 139, 138, 138, 137, 136, 136, 136, 137, 136, 135, 136, 137, 136, 135, 135, 135, 136,
-    136, 137, 136, 136, 136, 136, 135, 135, 135, 134, 135, 134, 134, 132, 132,
+    146,
+    146,
+    146,
+    148,
+    128,
+    141,
+    143,
+    143,
+    142,
+    145,
+    146,
+    147,
+    145,
+    146,
+    148,
+    148,
+    147,
+    146,
+    147,
+    147,
+    146,
+    147,
+    145,
+    144,
+    144,
+    143,
+    142,
+    141,
+    141,
+    141,
+    141,
+    141,
+    140,
+    141,
+    141,
+    142,
+    141,
+    139,
+    139,
+    138,
+    138,
+    138,
+    138,
+    139,
+    137,
+    140,
+    142,
+    143,
+    143,
+    143,
+    143,
+    142,
+    142,
+    143,
+    142,
+    140,
+    141,
+    141,
+    141,
+    140,
+    142,
+    143,
+    142,
+    139,
+    138,
+    138,
+    137,
+    136,
+    136,
+    136,
+    137,
+    136,
+    135,
+    136,
+    137,
+    136,
+    135,
+    135,
+    135,
+    136,
+    136,
+    137,
+    136,
+    136,
+    136,
+    136,
+    135,
+    135,
+    135,
+    134,
+    135,
+    134,
+    134,
+    132,
+    132,
 ]
 SEAR_AT = 76  # 16:57, "Heat grill for sear" raised the target to 250
 
@@ -299,7 +395,7 @@ def test_lowering_the_pit_target_is_not_the_fuel_running_out():
     watch = PitWatch(name="Kamado", target=230.0)
     watch.start(T0)
     t = T0
-    for step in range(0, 240):  # an hour at 230
+    for step in range(240):  # an hour at 230
         t = T0 + step * 15
         watch.update(t, 230.0)
     watch.set_target(120.0, t)
@@ -313,7 +409,7 @@ def test_an_idle_pit_whose_thermometer_is_switched_off_goes_out():
     watch = PitWatch(name="Barrel smoker", target=250.0)
     watch.start(T0)
     t = T0
-    for step in range(0, 120):
+    for step in range(120):
         t = T0 + step * 15
         watch.update(t, 200.0)
     watch.rest(t)

@@ -4,13 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import voluptuous as vol
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
+import voluptuous as vol
 
 from .const import (
     ALERT_GROUPS,
@@ -153,6 +152,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     hass.services.async_register(DOMAIN, SERVICE_STOP, stop_cook, schema=_SLOT_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_NEXT_STAGE, next_stage, schema=_SLOT_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_PREVIOUS_STAGE, previous_stage, schema=_SLOT_SCHEMA)
+
     async def configure_cook(call: ServiceCall) -> None:
         manager = _manager(hass)
         manager.configure_slot(
@@ -175,8 +175,8 @@ async def _async_register_cards(hass: HomeAssistant) -> None:
     path = Path(__file__).parent / "frontend" / CARDS_FILE
     if "frontend" not in hass.config.components or getattr(hass, "http", None) is None:
         return  # no web interface in this installation
-    from homeassistant.components.frontend import add_extra_js_url  # noqa: PLC0415
-    from homeassistant.components.http import StaticPathConfig  # noqa: PLC0415
+    from homeassistant.components.frontend import add_extra_js_url
+    from homeassistant.components.http import StaticPathConfig
 
     if not await hass.async_add_executor_job(path.is_file):
         return

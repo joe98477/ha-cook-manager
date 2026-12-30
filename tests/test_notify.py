@@ -1,11 +1,11 @@
 """Who gets a cook's alerts, and what a phone is sent."""
 
+import itertools
 from unittest.mock import patch
-
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
 
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
 
 from custom_components.cook_manager.const import DOMAIN
 
@@ -75,9 +75,20 @@ async def test_alerts_go_to_whoever_started_the_cook(hass: HomeAssistant) -> Non
     assert attributes["notify"] == ["starter"]
     assert attributes["notify_summary"] == "Whoever starts the cook"
     assert attributes["notify_choices"] == [
-        ["starter", "Whoever starts the cook"], ["all", "Everyone"], ["person.alex", "Alex"], ["person.sam", "Sam"]
+        ["starter", "Whoever starts the cook"],
+        ["all", "Everyone"],
+        ["person.alex", "Alex"],
+        ["person.sam", "Sam"],
     ]
-    assert attributes["alerts"] == ["approaching", "target_reached", "stage_started", "done", "grill_ready", "grill_band", "probe"]
+    assert attributes["alerts"] == [
+        "approaching",
+        "target_reached",
+        "stage_started",
+        "done",
+        "grill_ready",
+        "grill_band",
+        "probe",
+    ]
     clock = {"now": 1_000_000.0}
     with patch("custom_components.cook_manager.manager.time.time", side_effect=lambda: clock["now"]):
         await hass.services.async_call(
@@ -121,7 +132,9 @@ async def test_alerts_go_to_whoever_started_the_cook(hass: HomeAssistant) -> Non
         )
         assert manager.slots[0].started_by == alex.id
         await reach_target(hass, manager, clock)
-        sounding = [call.data["message"].split("\n")[0] for call in calls["alex"] if not call.data["data"].get("alert_once")]
+        sounding = [
+            call.data["message"].split("\n")[0] for call in calls["alex"] if not call.data["data"].get("alert_once")
+        ]
         assert sounding == ["Reached 71°, take it off", "Done"]
 
 
@@ -227,7 +240,14 @@ async def test_the_notification_is_live_from_start_to_end(hass: HomeAssistant) -
         await hass.services.async_call(
             DOMAIN,
             "start_cook",
-            {"slot": 1, "name": "Chicken", "probe": "sensor.probe_a", "grill_probe": "sensor.grill", "target": 70, "grill_target": 150},
+            {
+                "slot": 1,
+                "name": "Chicken",
+                "probe": "sensor.probe_a",
+                "grill_probe": "sensor.grill",
+                "target": 70,
+                "grill_target": 150,
+            },
             blocking=True,
             context=Context(user_id="user-sam"),
         )
@@ -265,7 +285,7 @@ async def test_the_notification_is_live_from_start_to_end(hass: HomeAssistant) -
             await run(60, round(meat), grill)
         # What is sent is for the estimate moving with the meat held still, not for the grill.
         sent = [call.data["data"]["when"] for call in calls["sam"][count - 1 :]]
-        assert len(sent) <= 3 and all(abs(b - a) > 600 for a, b in zip(sent, sent[1:]))
+        assert len(sent) <= 3 and all(abs(b - a) > 600 for a, b in itertools.pairwise(sent))
         count = len(calls["sam"])
 
         # An alert sounds, on the same notification, and leads with itself.
@@ -295,7 +315,10 @@ async def test_a_phone_near_its_daily_limit_gets_fewer_updates(hass: HomeAssista
     clock = {"now": 1_000_000.0}
     with patch("custom_components.cook_manager.manager.time.time", side_effect=lambda: clock["now"]):
         await hass.services.async_call(
-            DOMAIN, "start_cook", {"slot": 1, "probe": "sensor.probe_a", "target": 70}, blocking=True,
+            DOMAIN,
+            "start_cook",
+            {"slot": 1, "probe": "sensor.probe_a", "target": 70},
+            blocking=True,
             context=Context(user_id="user-sam"),
         )
 
@@ -321,4 +344,7 @@ async def test_a_phone_near_its_daily_limit_gets_fewer_updates(hass: HomeAssista
         meat = await climb(5, meat)
         assert len(calls["sam"]) == count
         await reach_target(hass, manager, clock)
-        assert [call.data["message"].split("\n")[0] for call in calls["sam"][count:]] == ["Reached 71°, take it off", "Done"]
+        assert [call.data["message"].split("\n")[0] for call in calls["sam"][count:]] == [
+            "Reached 71°, take it off",
+            "Done",
+        ]

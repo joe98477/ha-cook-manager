@@ -1,4 +1,5 @@
 """Draw the Cook Manager icon: a flame with a thermometer in it."""
+
 import pathlib
 import sys
 
@@ -57,9 +58,7 @@ white = (255, 255, 255, 255)
 red = (198, 40, 40, 255)
 # thermometer: stem + bulb
 cx, stem_top, bulb_y, stem_w, bulb_r = 500, 400, 770, 46, 92
-d.rounded_rectangle(
-    [(cx - stem_w) * U, stem_top * U, (cx + stem_w) * U, bulb_y * U], radius=stem_w * U, fill=white
-)
+d.rounded_rectangle([(cx - stem_w) * U, stem_top * U, (cx + stem_w) * U, bulb_y * U], radius=stem_w * U, fill=white)
 d.ellipse([(cx - bulb_r) * U, (bulb_y - bulb_r) * U, (cx + bulb_r) * U, (bulb_y + bulb_r) * U], fill=white)
 # mercury
 d.rounded_rectangle([(cx - 18) * U, 540 * U, (cx + 18) * U, bulb_y * U], radius=18 * U, fill=red)

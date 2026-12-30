@@ -40,9 +40,9 @@ A recipe is a plain mapping (loaded from YAML by the caller):
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import math
 import re
-from dataclasses import dataclass, field
 from typing import Any
 
 UNTIL_MEAT = "meat_temp"
@@ -248,9 +248,7 @@ def build_stages(recipe: Recipe | None, *, rest_minutes: float | None = None) ->
     rest = rest_minutes if rest_minutes is not None else (recipe.rest_minutes if recipe else 0.0)
     stages = [Stage(id="cook", name="Cook", until_kind=UNTIL_MEAT, until_value=REF_PULL)]
     if rest and rest > 0:
-        stages.append(
-            Stage(id="rest", name="Rest", until_kind=UNTIL_MINUTES, until_value=float(rest), rest=True)
-        )
+        stages.append(Stage(id="rest", name="Rest", until_kind=UNTIL_MINUTES, until_value=float(rest), rest=True))
     return stages
 
 

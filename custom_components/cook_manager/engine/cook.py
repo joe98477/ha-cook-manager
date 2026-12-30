@@ -7,9 +7,9 @@ talks to Home Assistant.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from collections.abc import Callable
 from typing import Any
 
 from .eta import Estimate, Sample, estimate_remaining
@@ -341,10 +341,7 @@ class Cook:
     def waiting(self) -> bool:
         """Started on the bench: the probe is in the meat and the meat is not on the grill yet."""
         return (
-            self.status == CookStatus.COOKING
-            and self.sees_meat
-            and self._near is not None
-            and self.on_heat_at is None
+            self.status == CookStatus.COOKING and self.sees_meat and self._near is not None and self.on_heat_at is None
         )
 
     @property
@@ -1049,11 +1046,7 @@ class Cook:
             self._reach_count += 1
         else:
             self._reach_count = 0
-            if (
-                stage.until_kind == UNTIL_MEAT
-                and not self._approaching_sent
-                and reading >= threshold - self.pre_alert
-            ):
+            if stage.until_kind == UNTIL_MEAT and not self._approaching_sent and reading >= threshold - self.pre_alert:
                 self._approaching_sent = True
                 events.append(
                     CookEvent(
@@ -1488,7 +1481,7 @@ class Cook:
             cook._peak, cook._peak_at = peak
         cook._meat_low_at = data.get("meat_low_at")
         # A cook saved by a version that did not watch for this is taken as already on.
-        cook.on_heat_at = data["on_heat_at"] if "on_heat_at" in data else cook.started_at
+        cook.on_heat_at = data.get("on_heat_at", cook.started_at)
         cook._grill_min = data.get("grill_min")
         for fall, key in ((cook._lid, "lid"), (cook._near_fall, "near_fall")):
             saved = data.get(key)

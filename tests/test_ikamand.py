@@ -3,9 +3,8 @@
 from unittest.mock import patch
 from urllib.parse import urlencode
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
-
 from homeassistant.core import HomeAssistant
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.cook_manager.const import DOMAIN
 from custom_components.cook_manager.ikamand import Ikamand, parse_reply
@@ -24,8 +23,20 @@ class FakeIkamand:
         self.reachable = True
         self.posts: list[dict] = []
         self.state = {
-            "time": "1000000", "acs": "0", "csid": "", "tpt": "0", "sce": "0", "p": "0", "tft": "0",
-            "as": "0", "ct": "0", "dc": "0", "pt": "25", "t1": "400", "t2": "400", "t3": "400",
+            "time": "1000000",
+            "acs": "0",
+            "csid": "",
+            "tpt": "0",
+            "sce": "0",
+            "p": "0",
+            "tft": "0",
+            "as": "0",
+            "ct": "0",
+            "dc": "0",
+            "pt": "25",
+            "t1": "400",
+            "t2": "400",
+            "t3": "400",
         }
 
     def now(self) -> float:
@@ -172,7 +183,13 @@ async def test_cook_with_built_in_ikamand(hass: HomeAssistant) -> None:
             domain=DOMAIN,
             title="Cook Manager",
             data={},
-            options={"slots": 1, "probes": [], "ikamand_hosts": f"http://{HOST}/", "pre_alert": 5, "grill_tolerance": 15},
+            options={
+                "slots": 1,
+                "probes": [],
+                "ikamand_hosts": f"http://{HOST}/",
+                "pre_alert": 5,
+                "grill_tolerance": 15,
+            },
         )
         entry.add_to_hass(hass)
         assert await hass.config_entries.async_setup(entry.entry_id)
@@ -188,7 +205,9 @@ async def test_cook_with_built_in_ikamand(hass: HomeAssistant) -> None:
         assert hass.states.get("sensor.ikamand_probe_2").state == "unknown"
         assert hass.states.get("sensor.ikamand_fan").state == "0"
         assert hass.states.get("select.cook_1_probe").attributes["options"] == [
-            "None", "iKamand pit", "iKamand probe 1"
+            "None",
+            "iKamand pit",
+            "iKamand probe 1",
         ]
         assert hass.states.get("select.cook_1_grill_controller").attributes["options"] == ["None", "iKamand"]
 
@@ -246,13 +265,9 @@ async def test_cook_with_built_in_ikamand(hass: HomeAssistant) -> None:
         assert fake.posts[-1]["acs"] == 0  # off: only remembered
         await hass.services.async_call("climate", "turn_on", {"entity_id": "climate.ikamand"}, blocking=True)
         assert fake.posts[-1]["acs"] == 1 and fake.posts[-1]["tpt"] == 200
-        await hass.services.async_call(
-            "switch", "turn_on", {"entity_id": "switch.ikamand_fire_it_up"}, blocking=True
-        )
+        await hass.services.async_call("switch", "turn_on", {"entity_id": "switch.ikamand_fire_it_up"}, blocking=True)
         assert fake.posts[-1]["tpt"] == 260
-        await hass.services.async_call(
-            "switch", "turn_off", {"entity_id": "switch.ikamand_fire_it_up"}, blocking=True
-        )
+        await hass.services.async_call("switch", "turn_off", {"entity_id": "switch.ikamand_fire_it_up"}, blocking=True)
         assert fake.posts[-1]["tpt"] == 200
         await hass.services.async_call("climate", "turn_off", {"entity_id": "climate.ikamand"}, blocking=True)
         assert fake.posts[-1]["acs"] == 0

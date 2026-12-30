@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from .cook import GRILL_EVENTS, EVENT_LID_CLOSED, EVENT_LID_OPEN, Cook, CookEvent, _identity
+from .cook import EVENT_LID_CLOSED, EVENT_LID_OPEN, GRILL_EVENTS, Cook, CookEvent, _identity
 from .recipes import UNTIL_MANUAL, Stage
 
 PIT_HEATING = "heating"
