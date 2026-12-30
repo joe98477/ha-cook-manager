@@ -28,11 +28,11 @@ def add_person(hass: HomeAssistant, phones: MockConfigEntry, key: str, name: str
 async def setup(hass: HomeAssistant, **options) -> tuple[MockConfigEntry, dict[str, list]]:
     phones = MockConfigEntry(domain="mobile_app", title="Phones")
     phones.add_to_hass(hass)
-    add_person(hass, phones, "zach", "Zach", "user-zach")
-    add_person(hass, phones, "joe", "Joe", "user-joe")
+    add_person(hass, phones, "sam", "Sam", "user-sam")
+    add_person(hass, phones, "alex", "Alex", "user-alex")
     calls = {
-        "zach": async_mock_service(hass, "notify", "mobile_app_zach_phone"),
-        "joe": async_mock_service(hass, "notify", "mobile_app_joe_phone"),
+        "sam": async_mock_service(hass, "notify", "mobile_app_sam_phone"),
+        "alex": async_mock_service(hass, "notify", "mobile_app_alex_phone"),
         "house": async_mock_service(hass, "notify", "house"),
     }
     hass.states.async_set("sensor.probe_a", "20", TEMP)
@@ -75,7 +75,7 @@ async def test_alerts_go_to_whoever_started_the_cook(hass: HomeAssistant) -> Non
     assert attributes["notify"] == ["starter"]
     assert attributes["notify_summary"] == "Whoever starts the cook"
     assert attributes["notify_choices"] == [
-        ["starter", "Whoever starts the cook"], ["all", "Everyone"], ["person.joe", "Joe"], ["person.zach", "Zach"]
+        ["starter", "Whoever starts the cook"], ["all", "Everyone"], ["person.alex", "Alex"], ["person.sam", "Sam"]
     ]
     assert attributes["alerts"] == ["approaching", "target_reached", "stage_started", "done", "grill_ready", "grill_band", "probe"]
     clock = {"now": 1_000_000.0}
@@ -85,14 +85,14 @@ async def test_alerts_go_to_whoever_started_the_cook(hass: HomeAssistant) -> Non
             "start_cook",
             {"slot": 1, "name": "Chicken", "probe": "sensor.probe_a", "target": 70},
             blocking=True,
-            context=Context(user_id="user-zach"),
+            context=Context(user_id="user-sam"),
         )
-        assert hass.states.get("sensor.cook_1").attributes["notify_summary"] == "Zach"
+        assert hass.states.get("sensor.cook_1").attributes["notify_summary"] == "Sam"
         await reach_target(hass, manager, clock)
 
-        assert calls["joe"] == [] and calls["house"] == []
+        assert calls["alex"] == [] and calls["house"] == []
         # No recipe, so no rest: "reached", then "done" once it is off, on the same notification.
-        reached, done = (call.data for call in calls["zach"][-2:])
+        reached, done = (call.data for call in calls["sam"][-2:])
         assert done["message"] == "Done" and done["data"]["tag"] == "cook_manager_1"
         assert done["data"]["live_update"] is True and done["data"]["progress"] == -1
         assert reached["title"] == "🔥 Chicken"  # no recipe: the general icon
@@ -109,19 +109,19 @@ async def test_alerts_go_to_whoever_started_the_cook(hass: HomeAssistant) -> Non
         # Stopping the cook takes the notification off the phone.
         await hass.services.async_call(DOMAIN, "stop_cook", {"slot": 1}, blocking=True)
         await hass.async_block_till_done()
-        assert calls["zach"][-1].data == {"message": "clear_notification", "data": {"tag": "cook_manager_1"}}
+        assert calls["sam"][-1].data == {"message": "clear_notification", "data": {"tag": "cook_manager_1"}}
 
         # The Start button knows who pressed it too.
         # Entity services check the user, so this one has to be a real user.
-        joe = await hass.auth.async_create_user("Joe", group_ids=["system-admin"])
-        state = hass.states.get("person.joe")
-        hass.states.async_set("person.joe", "home", {**state.attributes, "user_id": joe.id})
+        alex = await hass.auth.async_create_user("Alex", group_ids=["system-admin"])
+        state = hass.states.get("person.alex")
+        hass.states.async_set("person.alex", "home", {**state.attributes, "user_id": alex.id})
         await hass.services.async_call(
-            "button", "press", {"entity_id": "button.cook_1_start"}, blocking=True, context=Context(user_id=joe.id)
+            "button", "press", {"entity_id": "button.cook_1_start"}, blocking=True, context=Context(user_id=alex.id)
         )
-        assert manager.slots[0].started_by == joe.id
+        assert manager.slots[0].started_by == alex.id
         await reach_target(hass, manager, clock)
-        sounding = [call.data["message"].split("\n")[0] for call in calls["joe"] if not call.data["data"].get("alert_once")]
+        sounding = [call.data["message"].split("\n")[0] for call in calls["alex"] if not call.data["data"].get("alert_once")]
         assert sounding == ["Reached 71°, take it off", "Done"]
 
 
@@ -139,21 +139,21 @@ async def test_everyone_one_person_and_fallback(hass: HomeAssistant) -> None:
             {"title": "Cook 1", "message": "Reached 71°, take it off"},
             {"title": "Cook 1", "message": "Done"},
         ]
-        assert calls["zach"] == [] and calls["joe"] == []
+        assert calls["sam"] == [] and calls["alex"] == []
         await hass.services.async_call(DOMAIN, "stop_cook", {"slot": 1}, blocking=True)
 
         # One named person, whoever starts it.
-        await hass.services.async_call(DOMAIN, "configure_cook", {"slot": 1, "notify": ["person.joe"]}, blocking=True)
+        await hass.services.async_call(DOMAIN, "configure_cook", {"slot": 1, "notify": ["person.alex"]}, blocking=True)
         await hass.services.async_call(
             DOMAIN,
             "start_cook",
             {"slot": 1, "probe": "sensor.probe_a", "target": 70},
             blocking=True,
-            context=Context(user_id="user-zach"),
+            context=Context(user_id="user-sam"),
         )
         await reach_target(hass, manager, clock)
-        assert calls["joe"][-1].data["data"]["tag"] == "cook_manager_1"
-        assert calls["zach"] == []
+        assert calls["alex"][-1].data["data"]["tag"] == "cook_manager_1"
+        assert calls["sam"] == []
         await hass.services.async_call(DOMAIN, "stop_cook", {"slot": 1}, blocking=True)
         await hass.async_block_till_done()
 
@@ -161,18 +161,18 @@ async def test_everyone_one_person_and_fallback(hass: HomeAssistant) -> None:
         for key in calls:
             calls[key].clear()
         await hass.services.async_call(
-            DOMAIN, "configure_cook", {"slot": 1, "notify": ["starter", "person.joe", "all"]}, blocking=True
+            DOMAIN, "configure_cook", {"slot": 1, "notify": ["starter", "person.alex", "all"]}, blocking=True
         )
         await hass.services.async_call(
             DOMAIN,
             "start_cook",
             {"slot": 1, "probe": "sensor.probe_a", "target": 70},
             blocking=True,
-            context=Context(user_id="user-zach"),
+            context=Context(user_id="user-sam"),
         )
         await reach_target(hass, manager, clock)
         # Phones also get the cook's live notification from its start; the house list only alerts.
-        assert [len(calls[key]) for key in ("zach", "joe", "house")] == [3, 3, 2]
+        assert [len(calls[key]) for key in ("sam", "alex", "house")] == [3, 3, 2]
 
 
 async def test_alert_switches_for_one_cook(hass: HomeAssistant) -> None:
@@ -229,11 +229,11 @@ async def test_the_notification_is_live_from_start_to_end(hass: HomeAssistant) -
             "start_cook",
             {"slot": 1, "name": "Chicken", "probe": "sensor.probe_a", "grill_probe": "sensor.grill", "target": 70, "grill_target": 150},
             blocking=True,
-            context=Context(user_id="user-zach"),
+            context=Context(user_id="user-sam"),
         )
         # On the phone from the start, without a sound.
         await run(15, 30, 150)
-        first = calls["zach"][-1].data
+        first = calls["sam"][-1].data
         assert first["title"] == "🔥 Chicken" and first["data"]["tag"] == "cook_manager_1"
         assert first["data"]["live_update"] is True and first["data"]["alert_once"] is True
         assert first["data"]["push"] == {"interruption-level": "passive"}
@@ -241,52 +241,52 @@ async def test_the_notification_is_live_from_start_to_end(hass: HomeAssistant) -
         assert calls["house"] == []
 
         # Nothing has changed: nothing more is sent.
-        count = len(calls["zach"])
+        count = len(calls["sam"])
         await run(600, 30, 150)
-        assert len(calls["zach"]) == count
+        assert len(calls["sam"]) == count
 
         # Rising: once there is a time to the finish the phone counts down to it by itself, and
         # the line no longer says it. Each degree is news, at most once a minute.
         await run(600, 30, 150, rise=0.05)  # 1 degree in 5 minutes, 30 to 32
-        assert len(calls["zach"]) - count <= 10
-        live = calls["zach"][-1].data
+        assert len(calls["sam"]) - count <= 10
+        live = calls["sam"][-1].data
         assert live["data"]["chronometer"] is True
         assert abs(live["data"]["when"] - clock["now"] - manager.slots[0].cook.remaining_seconds(clock["now"])) < 120
         assert "about" not in live["message"] and 0 <= live["data"]["progress"] < 10
         assert live["data"]["progress_max"] == 100
 
         # A grill wavering by a degree is not news.
-        count = len(calls["zach"])
+        count = len(calls["sam"])
         meat = float(hass.states.get("sensor.probe_a").state)
         hass.states.async_set("sensor.probe_a", str(round(meat)), TEMP)
         await run(15, round(meat), 150)
-        count = len(calls["zach"])
+        count = len(calls["sam"])
         for grill in (151, 149, 151, 150) * 3:
             await run(60, round(meat), grill)
         # What is sent is for the estimate moving with the meat held still, not for the grill.
-        sent = [call.data["data"]["when"] for call in calls["zach"][count - 1 :]]
+        sent = [call.data["data"]["when"] for call in calls["sam"][count - 1 :]]
         assert len(sent) <= 3 and all(abs(b - a) > 600 for a, b in zip(sent, sent[1:]))
-        count = len(calls["zach"])
+        count = len(calls["sam"])
 
         # An alert sounds, on the same notification, and leads with itself.
         await run(600, round(meat), 100)  # the grill drops out of its band
-        alert = next(call.data for call in calls["zach"][count:] if not call.data["data"].get("alert_once"))
+        alert = next(call.data for call in calls["sam"][count:] if not call.data["data"].get("alert_once"))
         assert alert["message"].startswith("Grill low at 100°") and alert["data"]["tag"] == "cook_manager_1"
         assert alert["data"]["live_update"] is True
         # Updates after it lead with the cook, the alert under it with its time.
         await run(360, round(meat), 140)
-        update = calls["zach"][-1].data
+        update = calls["sam"][-1].data
         top, under = update["message"].split("\n")
         assert top.startswith(f"Meat {round(meat)}° of 70°") and top.endswith(" · grill 140°")
         assert under.startswith("Grill low at 100°") and under.endswith("m)")
         assert update["data"]["channel"] == alert["data"]["channel"] and update["data"]["alert_once"] is True
 
         # Swiped away on the phone: it stays away until the next alert.
-        count = len(calls["zach"])
+        count = len(calls["sam"])
         hass.bus.async_fire("mobile_app_notification_cleared", {"tag": "cook_manager_1"})
         await hass.async_block_till_done()
         await run(600, 50, 140)
-        assert len(calls["zach"]) == count
+        assert len(calls["sam"]) == count
 
 
 async def test_a_phone_near_its_daily_limit_gets_fewer_updates(hass: HomeAssistant) -> None:
@@ -296,7 +296,7 @@ async def test_a_phone_near_its_daily_limit_gets_fewer_updates(hass: HomeAssista
     with patch("custom_components.cook_manager.manager.time.time", side_effect=lambda: clock["now"]):
         await hass.services.async_call(
             DOMAIN, "start_cook", {"slot": 1, "probe": "sensor.probe_a", "target": 70}, blocking=True,
-            context=Context(user_id="user-zach"),
+            context=Context(user_id="user-sam"),
         )
 
         async def climb(minutes: int, meat: float) -> float:
@@ -309,16 +309,16 @@ async def test_a_phone_near_its_daily_limit_gets_fewer_updates(hass: HomeAssista
             return meat
 
         meat = await climb(10, 20.0)
-        assert 5 <= len(calls["zach"]) <= 11  # every second degree this far from 70
+        assert 5 <= len(calls["sam"]) <= 11  # every second degree this far from 70
         # 400 pushes already today: every five minutes.
-        manager._pushes["mobile_app_zach_phone"] = (manager._pushes["mobile_app_zach_phone"][0], 400)
-        count = len(calls["zach"])
+        manager._pushes["mobile_app_sam_phone"] = (manager._pushes["mobile_app_sam_phone"][0], 400)
+        count = len(calls["sam"])
         meat = await climb(10, meat)
-        assert len(calls["zach"]) - count == 2
+        assert len(calls["sam"]) - count == 2
         # 470: no more updates, but the alerts still go.
-        manager._pushes["mobile_app_zach_phone"] = (manager._pushes["mobile_app_zach_phone"][0], 470)
-        count = len(calls["zach"])
+        manager._pushes["mobile_app_sam_phone"] = (manager._pushes["mobile_app_sam_phone"][0], 470)
+        count = len(calls["sam"])
         meat = await climb(5, meat)
-        assert len(calls["zach"]) == count
+        assert len(calls["sam"]) == count
         await reach_target(hass, manager, clock)
-        assert [call.data["message"].split("\n")[0] for call in calls["zach"][count:]] == ["Reached 71°, take it off", "Done"]
+        assert [call.data["message"].split("\n")[0] for call in calls["sam"][count:]] == ["Reached 71°, take it off", "Done"]
