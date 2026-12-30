@@ -40,6 +40,7 @@ A recipe is a plain mapping (loaded from YAML by the caller):
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -145,7 +146,7 @@ class Recipe:
 def _number(value: Any, what: str, *, allow_none: bool = False) -> float | None:
     if value is None and allow_none:
         return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise RecipeError(f"{what} must be a number, got {value!r}")
     return float(value)
 

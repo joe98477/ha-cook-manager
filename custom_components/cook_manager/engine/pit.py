@@ -162,6 +162,10 @@ class PitWatch:
             event.notify = False
         return events
 
+    def resume(self, now: float) -> None:
+        """Restored after a restart."""
+        self._cook.resume(now)
+
     def as_dict(self) -> dict[str, Any]:
         return {**self._cook.as_dict(), "idle_since": self.idle_since, "cold_since": self._cold_since}
 

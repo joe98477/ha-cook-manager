@@ -14,6 +14,8 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_DEVICE_CLASS,
@@ -30,7 +32,6 @@ from homeassistant.helpers.event import async_track_state_change_event, async_tr
 from homeassistant.helpers.storage import Store
 from homeassistant.util.unit_conversion import TemperatureConverter
 from homeassistant.util import dt as dt_util, slugify
-from homeassistant.util.yaml import load_yaml
 
 from .const import (
     CONF_CONTROLLERS,
@@ -126,6 +127,8 @@ _CLAIM_SECONDS = 300.0  # a slot taken this recently is not handed to someone el
 DONE_CLEAR_SECONDS = 30 * 60
 DONE_CLEAR_LIMIT = 6 * 3600
 _MIN_HISTORY_SECONDS = 300
+SAVE_SECONDS = 30  # a running cook is written this often, so a crash loses no more than this
+SAVE_SOON_SECONDS = 1
 _PROBE_NUMBER = re.compile(r"probe_?(\d+)")
 
 
@@ -253,10 +256,14 @@ def load_recipe_files(builtin: Path, user_dir: Path) -> tuple[dict[str, Recipe],
         files.extend((path, "user") for path in sorted(user_dir.glob("*.yaml")))
     for path, source in files:
         try:
-            content = load_yaml(str(path))
-        except (HomeAssistantError, OSError) as err:
+            # Plain YAML only: Home Assistant's own loader would follow !include, !secret and
+            # !env_var in a recipe copied from someone else, into names that go out in alerts.
+            content = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (yaml.YAMLError, OSError, UnicodeDecodeError) as err:
             problems.append(f"{path.name}: {err}")
             continue
+        if content is None:
+            continue  # an empty file
         items = content if isinstance(content, list) else [content]
         for item in items:
             try:
@@ -266,6 +273,13 @@ def load_recipe_files(builtin: Path, user_dir: Path) -> tuple[dict[str, Recipe],
                 continue
             recipes[recipe.id] = recipe
     return recipes, problems
+
+
+def _stored_number(value: Any, default: float) -> float:
+    """A number out of the store. Anything else (a null, where a NaN was written) is the default."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return default
+    return float(value)
 
 
 def _write_record(path: Path, record: dict[str, Any]) -> None:
@@ -319,6 +333,7 @@ class CookManager:
             *(f"{IKAMAND_PREFIX}{host}" for host in self.ikamands),
         ]
         self._polling = False
+        self._ikamands_saved: dict[str, dict[str, Any]] | None = None
 
         self.slots: list[Slot] = []
         self.pits: dict[str, Pit] = {
@@ -329,6 +344,7 @@ class CookManager:
         self.recipes: dict[str, Recipe] = {}
         self.history: list[dict[str, Any]] = []
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self._save_due: float | None = None  # monotonic time of the save that is on its way
         self._unsubs: list[Any] = []
 
     # ----- lifecycle ------------------------------------------------------
@@ -345,6 +361,17 @@ class CookManager:
         for index in range(1, self.slot_count + 1):
             self.slots.append(self._restore_slot(index, by_index.get(index)))
         self._forget_removed_pits()
+        for host, state in (stored.get("ikamands") or {}).items():
+            if host in self.ikamands and isinstance(state, dict):
+                self.ikamands[host].restore(state)
+        # Home Assistant was away for a while, and the probes take a moment to come back.
+        now = time.time()
+        for slot in self.slots:
+            if slot.cook is not None:
+                slot.cook.resume(now)
+        for pit in self.pits.values():
+            if pit.watch is not None:
+                pit.watch.resume(now)
 
         self._links = self._match_links()
         watched = sorted(set(self.probe_entities) | set(self.controller_entities) | set(self.link_entities))
@@ -389,11 +416,11 @@ class CookManager:
         slot.controller = data.get("controller")
         slot.recipe_id = data.get("recipe_id") if data.get("recipe_id") in self.recipes else None
         slot.doneness_id = data.get("doneness_id")
-        slot.target = float(data.get("target", DEFAULT_TARGET))
-        slot.grill_target = float(data.get("grill_target", DEFAULT_GRILL_TARGET))
-        slot.weight_kg = float(data.get("weight_kg", 0.0))
+        slot.target = _stored_number(data.get("target"), DEFAULT_TARGET)
+        slot.grill_target = _stored_number(data.get("grill_target"), DEFAULT_GRILL_TARGET)
+        slot.weight_kg = _stored_number(data.get("weight_kg"), 0.0)
         slot.pit = data.get("pit") if data.get("pit") in self.pits else None
-        slot.minutes = float(data.get("minutes") or 0.0)
+        slot.minutes = _stored_number(data.get("minutes"), 0.0)
         slot.turn = data.get("turn")
         slot.claimed_at = data.get("claimed_at")
         stored = data.get("notify") or [NOTIFY_STARTER]
@@ -412,7 +439,7 @@ class CookManager:
     def _restore_pit(self, pit: Pit, data: dict[str, Any]) -> None:
         pit.probe = data.get("probe")
         pit.controller = data.get("controller")
-        pit.target = float(data.get("target", DEFAULT_GRILL_TARGET))
+        pit.target = _stored_number(data.get("target"), DEFAULT_GRILL_TARGET)
         pit.started_by = data.get("started_by")
         if data.get("watch"):
             try:
@@ -433,14 +460,26 @@ class CookManager:
                     registry.async_remove_device(device.id)
 
     def _data_to_save(self) -> dict[str, Any]:
+        self._save_due = None
         return {
             "slots": [slot.as_dict() for slot in self.slots],
             "pits": [pit.as_dict() for pit in self.pits.values()],
+            "ikamands": {host: device.as_dict() for host, device in self.ikamands.items()},
             "history": self.history,
         }
 
-    def _schedule_save(self) -> None:
-        self._store.async_delay_save(self._data_to_save, 30)
+    def _schedule_save(self, delay: float = SAVE_SECONDS) -> None:
+        """Write the state within this many seconds.
+
+        The store starts its wait again each time it is asked, and the tick asks more often
+        than the wait is long. So a save that is already on its way is left alone: asked again
+        before it was written, the store would never write while a cook runs.
+        """
+        due = time.monotonic() + delay
+        if self._save_due is not None and self._save_due <= due:
+            return
+        self._save_due = due
+        self._store.async_delay_save(self._data_to_save, delay)
 
     @callback
     def _notify_entities(self) -> None:
@@ -529,6 +568,11 @@ class CookManager:
             await asyncio.gather(*(device.async_update() for device in self.ikamands.values()))
         finally:
             self._polling = False
+        # A target or a boost set on the device's own entities is kept over a restart too.
+        asked = {host: device.as_dict() for host, device in self.ikamands.items()}
+        if asked != self._ikamands_saved:
+            self._ikamands_saved = asked
+            self._schedule_save(SAVE_SOON_SECONDS)
         self._notify_entities()
 
     def _match_links(self) -> dict[str, list[str]]:
@@ -928,7 +972,8 @@ class CookManager:
         return OPTION_MANUAL
 
     def _changed(self) -> None:
-        self._schedule_save()
+        """Something was started, stopped or set: on disk within moments, a power cut may follow."""
+        self._schedule_save(SAVE_SOON_SECONDS)
         self._notify_entities()
 
     # ----- pits -----------------------------------------------------------
@@ -1362,9 +1407,21 @@ class CookManager:
                 "kind": "ikamand" if built_in else "climate",
                 "output": "fan percent" if built_in else "heating as 100, idle or off as 0",
             }
-        started = datetime.fromtimestamp(cook.started_at)
-        slug = re.sub(r"[^a-z0-9]+", "_", cook.name.lower()).strip("_") or "cook"
-        filename: str | None = f"{started:%Y%m%d-%H%M}_{slug}.json"
+        # A cook brought back from done and finished again goes to the file it had. Any other
+        # cook gets a file of its own: two of the same name started in the same minute would
+        # otherwise share one, and deleting either would take the other's curve with it.
+        earlier = next((item for item in self.history if item.get("started_at") == cook.started_at), None)
+        filename: str | None = earlier.get("file") if earlier else None
+        if filename is None:
+            started = dt_util.as_local(dt_util.utc_from_timestamp(cook.started_at))
+            slug = re.sub(r"[^a-z0-9]+", "_", cook.name.lower()).strip("_") or "cook"
+            taken = {item.get("file") for item in self.history}
+            stem = f"{started:%Y%m%d-%H%M}_{slug}"
+            filename = f"{stem}.json"
+            number = 1
+            while filename in taken:
+                number += 1
+                filename = f"{stem}_{number}.json"
         folder = Path(self.hass.config.path(COOK_RECORD_DIR))
         try:
             await self.hass.async_add_executor_job(_write_record, folder / filename, record)
@@ -1374,7 +1431,13 @@ class CookManager:
         # A cook brought back from done and finished again replaces its earlier entry.
         self.history = [item for item in self.history if item.get("started_at") != cook.started_at]
         self.history.insert(0, {**cook.summary(), "pit": pit.name if pit else None, "file": filename})
+        dropped = [item["file"] for item in self.history[HISTORY_LIMIT:] if item.get("file")]
         del self.history[HISTORY_LIMIT:]
+        for name in dropped:  # off the end of the list: its file goes too
+            try:
+                await self.hass.async_add_executor_job(partial((folder / name).unlink, missing_ok=True))
+            except OSError as err:
+                _LOGGER.warning("Cook record %s could not be removed: %s", name, err)
 
     def history_list(self) -> list[dict[str, Any]]:
         """Finished cooks, newest first, each with the icon of its recipe."""
@@ -1404,7 +1467,7 @@ class CookManager:
         if item is None:
             return False
         self.history.remove(item)
-        self._schedule_save()
+        self._schedule_save(SAVE_SOON_SECONDS)
         if item.get("file"):
             path = Path(self.hass.config.path(COOK_RECORD_DIR)) / item["file"]
             try:

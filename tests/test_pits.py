@@ -46,6 +46,15 @@ KAMADO = "kamado_joe"
 BARREL = "barrel_smoker"
 
 
+def pit_device(hass: HomeAssistant, entry: MockConfigEntry, pit_id: str) -> dr.DeviceEntry | None:
+    """The device of a pit. Looked up by hand: the registry's own lookup was renamed in 2026."""
+    identifier = (DOMAIN, f"{entry.entry_id}_pit_{pit_id}")
+    for device in dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id):
+        if identifier in device.identifiers:
+            return device
+    return None
+
+
 def read(hass: HomeAssistant, entity_id: str, value) -> None:
     hass.states.async_set(entity_id, str(value), {**TEMP, "friendly_name": NAMES[entity_id]})
 
@@ -133,7 +142,7 @@ async def test_pit_entities(hass: HomeAssistant) -> None:
     assert cook["pit"] is None and cook["timed"] is False and cook["claimed"] is False
     assert cook["pits"] == [[KAMADO, "Kamado Joe"], [BARREL, "Barrel smoker"]]
     # Each pit is a device of its own.
-    device = dr.async_get(hass).async_get_device_by_identifier((DOMAIN, f"{entry.entry_id}_pit_{KAMADO}"), entry.entry_id)
+    device = pit_device(hass, entry, KAMADO)
     assert device.name == "Kamado Joe"
 
 
@@ -830,9 +839,7 @@ async def test_a_pit_taken_out_of_the_options_goes_with_its_device(hass: HomeAss
     manager = entry.runtime_data
     slot = await manager.async_new_cook(BARREL)
     manager.set_probe(slot, WIRED[0])
-    devices = dr.async_get(hass)
-    barrel = (DOMAIN, f"{entry.entry_id}_pit_{BARREL}")
-    assert devices.async_get_device_by_identifier(barrel, entry.entry_id) is not None
+    assert pit_device(hass, entry, BARREL) is not None
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
@@ -845,7 +852,7 @@ async def test_a_pit_taken_out_of_the_options_goes_with_its_device(hass: HomeAss
     assert entry.options["pits"] == ["Kamado Joe", "Offset"]
     manager = entry.runtime_data
     assert list(manager.pits) == [KAMADO, "offset"]
-    assert devices.async_get_device_by_identifier(barrel, entry.entry_id) is None
+    assert pit_device(hass, entry, BARREL) is None
     assert hass.states.get("sensor.barrel_smoker") is None
     assert hass.states.get("sensor.offset").state == "off"
     # The cook that was set up in it is in no pit now, and keeps the rest of its setup.

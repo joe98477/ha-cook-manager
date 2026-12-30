@@ -50,6 +50,7 @@ async def ws_record(hass: HomeAssistant, connection: websocket_api.ActiveConnect
 @websocket_api.websocket_command(
     {vol.Required("type"): f"{DOMAIN}/delete_record", vol.Required("started_at"): vol.Coerce(float)}
 )
+@websocket_api.require_admin
 @websocket_api.async_response
 async def ws_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     """Remove one cook from the history, with its record file. It cannot be brought back."""

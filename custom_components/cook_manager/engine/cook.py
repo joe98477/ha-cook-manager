@@ -28,6 +28,7 @@ SAMPLE_SECONDS = 30
 MAX_SAMPLES = 1200
 REACH_COUNT = 2
 PROBE_LOST_SECONDS = 120
+RESUME_GRACE_SECONDS = 180  # after a restart the probes get this much longer to report again
 GRILL_ALERT_DELAY = 180
 GRILL_ALERT_REPEAT = 900
 GRILL_READY_QUIET_SECONDS = 60
@@ -298,6 +299,7 @@ class Cook:
         self._grill_out_since: float | None = None
         self._grill_last_alert: float | None = None
         self._grill_alerting: str | None = None
+        self._resumed_at: float | None = None  # restored after a restart at this time
 
     def _t(self, value: float) -> str:
         return f"{self._display_temp(value):.0f}"
@@ -763,6 +765,9 @@ class Cook:
                 return [CookEvent(EVENT_PROBE_BACK, f"{self.name}: probe reading again")]
             return []
         reference = self.meat_seen_at if self.meat_seen_at is not None else self.started_at
+        if reference is not None and self._resumed_at is not None:
+            # Not read while Home Assistant was away, and the probes are not back at once.
+            reference = max(reference, self._resumed_at + RESUME_GRACE_SECONDS)
         if not self.probe_lost and reference is not None and now - reference >= PROBE_LOST_SECONDS:
             self.probe_lost = True
             return [CookEvent(EVENT_PROBE_LOST, f"{self.name}: no reading from the meat probe")]
@@ -1423,6 +1428,12 @@ class Cook:
             "covered_since": self.covered_since,
             "trend_since": self._trend_since,
             "falling_from": self._falling_from,
+            "probe_lost": self.probe_lost,
+            "stalled": self.stalled,
+            "reach_count": self._reach_count,
+            "grill_out_since": self._grill_out_since,
+            "grill_last_alert": self._grill_last_alert,
+            "grill_alerting": self._grill_alerting,
         }
 
     @classmethod
@@ -1494,4 +1505,15 @@ class Cook:
         cook.covered_since = data.get("covered_since")
         cook._trend_since = data.get("trend_since") or 0.0
         cook._falling_from = data.get("falling_from")
+        # What has been said already, so that it is not said again after a restart.
+        cook.probe_lost = bool(data.get("probe_lost", False))
+        cook.stalled = bool(data.get("stalled", False))
+        cook._reach_count = int(data.get("reach_count") or 0)
+        cook._grill_out_since = data.get("grill_out_since")
+        cook._grill_last_alert = data.get("grill_last_alert")
+        cook._grill_alerting = data.get("grill_alerting")
         return cook
+
+    def resume(self, now: float) -> None:
+        """Restored after a restart: the probes get a while to come back before one is missed."""
+        self._resumed_at = now

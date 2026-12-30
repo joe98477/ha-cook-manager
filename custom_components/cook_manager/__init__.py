@@ -58,8 +58,9 @@ _START_SCHEMA = _SLOT_SCHEMA.extend(
         vol.Optional(ATTR_CONTROLLER): vol.Any(None, cv.string),
         vol.Optional(ATTR_RECIPE): vol.Any(None, cv.string),
         vol.Optional(ATTR_DONENESS): cv.string,
-        vol.Optional(ATTR_TARGET): vol.Coerce(float),
-        vol.Optional(ATTR_GRILL_TARGET): vol.Coerce(float),
+        # Degrees Celsius. The range also keeps out "nan" and "inf", which are floats too.
+        vol.Optional(ATTR_TARGET): vol.All(vol.Coerce(float), vol.Range(min=0, max=150)),
+        vol.Optional(ATTR_GRILL_TARGET): vol.All(vol.Coerce(float), vol.Range(min=0, max=500)),
         vol.Optional(ATTR_WEIGHT): vol.All(vol.Coerce(float), vol.Range(min=0)),
         vol.Optional(ATTR_PIT): vol.Any(None, cv.string),
         vol.Optional(ATTR_MINUTES): vol.All(vol.Coerce(float), vol.Range(min=0, max=1440)),

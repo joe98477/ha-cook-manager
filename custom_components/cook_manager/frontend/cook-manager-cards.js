@@ -497,6 +497,8 @@ class CookManagerBase extends HTMLElement {
   _action() {}
 }
 
+const HISTORY_REFRESH_MS = 60000;
+
 class CookManagerCookCard extends CookManagerBase {
   static getStubConfig() {
     return { slot: 1 };
@@ -518,7 +520,10 @@ class CookManagerCookCard extends CookManagerBase {
   }
 
   connectedCallback() {
-    if (!this._timer) this._timer = setInterval(() => this._loadHistory(true), 60000);
+    if (!this._timer) this._timer = setInterval(() => this._loadHistory(true), HISTORY_REFRESH_MS);
+    // Inside a pit card this card is taken out and put back at every change, which starts the
+    // timer again each time: a curve that is due is fetched here, or it never would be.
+    if (this._history && Date.now() - this._history.stamp >= HISTORY_REFRESH_MS) this._loadHistory(true);
   }
 
   _ids() {
@@ -545,8 +550,10 @@ class CookManagerCookCard extends CookManagerBase {
       return;
     }
     if (!force && this._historyKey === started) return;
+    if (this._loading) return;
     this._historyKey = started;
     const ids = [this._e.temperature, this._e.grill_temperature];
+    this._loading = true;
     try {
       const result = await this._hass.callWS({
         type: "history/history_during_period",
@@ -564,6 +571,8 @@ class CookManagerCookCard extends CookManagerBase {
       this._update();
     } catch (err) {
       /* history is a nicety; the card works without it */
+    } finally {
+      this._loading = false;
     }
   }
 
@@ -776,7 +785,7 @@ class CookManagerCookCard extends CookManagerBase {
     const name = a.cook_name || `Cook ${this._config.slot}`;
     const timed = Boolean(a.timed);
     const inPit = Boolean(a.pit);
-    const pill = { cooking: ["hot", "Cooking"], resting: ["rest", "Resting"], done: ["done", "Done"] }[state] || ["", state];
+    const pill = { cooking: ["hot", "Cooking"], resting: ["rest", "Resting"], done: ["done", "Done"] }[state] || ["", esc(state)];
 
     let under = pull !== null ? `pull at ${deg(pull)}` : "";
     if (state === "cooking" && target !== null && pull !== null && Math.round(target) !== Math.round(pull)) under += ` · ${deg(target)} after rest`;
@@ -1050,7 +1059,7 @@ class CookManagerPitCard extends CookManagerBase {
     const hasProbe = Boolean(a.probe);
     // Idle: lit, with its cooks over. It is still read; nothing is sent about it.
     const idle = state === "idle";
-    let pill = { off: ["", "Off"], heating: ["hot", "Heating"], ready: ["done", "Ready"], low: ["bad", "Low"], high: ["bad", "High"], idle: ["rest", "Nothing on"] }[state] || ["", state];
+    let pill = { off: ["", "Off"], heating: ["hot", "Heating"], ready: ["done", "Ready"], low: ["bad", "Low"], high: ["bad", "High"], idle: ["rest", "Nothing on"] }[state] || ["", esc(state)];
     if (lit && !idle && a.lid_open) pill = ["rest", "Lid open"];
     if (lit && !idle && !hasProbe) pill = ["hot", "Lit"];
 
@@ -1569,7 +1578,10 @@ class CookManagerHistoryCard extends CookManagerBase {
       <div class="stat"><div class="l">Grill peak</div><div class="v">${deg(this._temp(grillPeak))}</div>
         <div class="s">${cook.grill_target !== null && cook.grill_target !== undefined ? `target ${deg(this._temp(cook.grill_target))}` : "no target"}</div></div>
     </div>`;
-    const remove = `<div class="actions"><button class="btn stop" data-act="delete"><ha-icon icon="mdi:delete-outline"></ha-icon>Delete this cook</button></div>`;
+    // Only an administrator may delete a cook: the server refuses anyone else.
+    const remove = this._hass.user?.is_admin
+      ? `<div class="actions"><button class="btn stop" data-act="delete"><ha-icon icon="mdi:delete-outline"></ha-icon>Delete this cook</button></div>`
+      : "";
     if (!record) return `${head}${stats}<div class="empty">Loading…</div>`;
     if (record.missing) return `${head}${stats}<div class="empty">The file with this cook's curve is no longer there.</div>${remove}`;
     return `${head}${stats}${this._plot(record)}${this._events(record)}${remove}`;

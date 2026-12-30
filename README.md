@@ -9,7 +9,7 @@ that is a temperature sensor), so probes from different brands can be mixed in o
 device it talks to itself: the Kamado Joe iKamand, whose cloud service has been shut down
 (see [iKamand](#ikamand)).
 
-**Status: early (0.11.0).** Tested against Home Assistant 2026.10.
+**Status: early (0.11.1).** Tested against Home Assistant 2026.10.
 
 ## What it does
 
@@ -37,7 +37,10 @@ device it talks to itself: the Kamado Joe iKamand, whose cloud service has been 
 - **Grill controller (optional).** A built-in iKamand, or a climate entity from another
   integration, is handed the grill target at each stage. The controller keeps doing its own
   regulation; Cook Manager only sets the target.
-- **Survives restarts.** A running cook carries on after Home Assistant restarts.
+- **Survives restarts.** A running cook carries on after Home Assistant restarts. It is written
+  to disk as it starts, at every change and every 30 seconds, so a crash or a power cut loses no
+  more than that. After a restart the probes get five minutes to report again before one is
+  missed, and alerts that had been sent already are not sent again.
 
 ## Install
 
@@ -450,7 +453,8 @@ Past cooks, newest first: name, date, how long it took, the peak meat temperatur
 `limit` is how many are listed before "Show more". Tapping a cook opens it: the meat and grill
 curves with the pull temperature, the stage changes and the rest marked, the readings at any point
 under your finger, and everything that happened with its time. **Delete this cook** at the bottom
-removes it from the list together with its record file, after asking. It reads the
+removes it from the list together with its record file, after asking. Only an administrator
+sees it and may delete a cook. It reads the
 [cook records](#cook-records), so it goes back as far as they do (the last 500 cooks).
 
 ## iKamand
@@ -481,7 +485,8 @@ controller. With the iKamand as a slot's grill controller:
 - Cook Manager keeps the iKamand on its target: after a power blip or a dropped connection the
   target is sent again, and the 24 hour limit the iKamand puts on a cook is renewed, so long
   cooks do not end by themselves.
-- If Home Assistant restarts while the iKamand is running, the iKamand carries on.
+- If Home Assistant restarts while the iKamand is running, the iKamand carries on. A Fire it up
+  that was running still ends at its time, and then goes back to the target or switches off.
 
 The iKamand still does the fan regulation itself. Its range is 66 to 260 °C.
 
@@ -518,7 +523,8 @@ with its `slot`, so an automation on `grill_low` that should act once for a pit 
 ## Your own recipes
 
 Put YAML files in `config/cook_manager/recipes/` and call `cook_manager.reload_recipes`.
-Temperatures are degrees Celsius.
+Temperatures are degrees Celsius. Recipe files are plain YAML: `!include`, `!secret` and
+`!env_var` are not followed, so a recipe from someone else cannot read anything on your system.
 
 ```yaml
 id: my_brisket
@@ -559,12 +565,16 @@ without stages cooks to the pull temperature and then rests for `rest_minutes`.
 ## Cook records
 
 Every finished cook is written to its own JSON file in `config/cook_manager/cooks/`, for example
-`20261121-1830_brisket.json`. The file holds the recipe, targets, weight, stages, every alert with
+`20261121-1830_brisket.json` (a second cook of the same name started in the same minute gets
+`_2` added). The file holds the recipe, targets, weight, stages, every alert with
 its time, and the full curve: one row every 30 seconds of time, meat, grill, and the grill
 controller's target and output (fan percent for an iKamand), and the wireless meat probe's own
 ambient reading when the grill probe is a separate one, in degrees Celsius, including the
 rest. The `columns` entry names the columns. A twelve hour cook is about 50 KB. Nothing else is needed: no InfluxDB, and the files are not affected by the
 Home Assistant recorder purge. They are plain files, so they can be backed up, graphed or shared.
+A record names the entities its probes and controller were read from; take the `sources` entry
+out before sharing one if you would rather not show those. A cook that drops off the end of the
+list of 500 has its file removed with it.
 
 Set `number.cook_1_weight` before starting if you know it; weight is stored with the record.
 The record also says which pit the cook was in, and for a cook by the clock its minutes.

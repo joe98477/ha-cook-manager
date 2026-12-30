@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from typing import Any
 from urllib.parse import parse_qs, urlencode
@@ -58,6 +59,20 @@ def parse_reply(raw: bytes) -> dict[str, str] | None:
     body = next((line for line in reversed(lines) if not line.startswith("HTTP/") and "=" in line), "")
     return {key: values[0] for key, values in parse_qs(body, keep_blank_values=True).items()}
 
+
+
+def _clamp(celsius: float) -> int:
+    return max(MIN_TARGET, min(MAX_TARGET, round(celsius)))
+
+
+def _whole(raw: str) -> int:
+    """A whole number out of a reply; 0 for anything that is not a finite number."""
+    try:
+        return int(float(raw))
+    except (ValueError, OverflowError):  # "inf" overflows, "nan" is a ValueError
+        return 0
+
+
 CHANNELS = {"pit": "pt", "p1": "t1", "p2": "t2", "p3": "t3"}
 
 
@@ -78,6 +93,31 @@ class Ikamand:
         self._fails = 0
         self._last_post = 0.0
         self._cook_end = 0.0  # end time last sent; the device does not always report it
+
+    # ----- kept over a restart --------------------------------------------
+
+    def as_dict(self) -> dict[str, Any]:
+        """What was asked of the device, to carry on with after a restart."""
+        return {
+            "wanted_target": self.wanted_target,
+            "last_target": self.last_target,
+            "boost_until": self.boost_until,
+        }
+
+    def restore(self, state: dict[str, Any]) -> None:
+        """Take up what was asked of the device before the restart, instead of what it is doing.
+
+        The device cannot say why it is running: flat out for a boost looks the same as holding
+        its highest temperature. A boost whose time passed meanwhile ends at the next poll.
+        With nothing asked of it, a device found running was started some other way and is
+        carried on with, as on first contact.
+        """
+        wanted, last, boost = state.get("wanted_target"), state.get("last_target"), state.get("boost_until")
+        self.wanted_target = _clamp(wanted) if isinstance(wanted, (int, float)) else None
+        if isinstance(last, (int, float)):
+            self.last_target = _clamp(last)
+        self.boost_until = float(boost) if isinstance(boost, (int, float)) else None
+        self._adopted = self.wanted_target is not None or self.boost_until is not None
 
     # ----- transport ------------------------------------------------------
 
@@ -124,10 +164,7 @@ class Ikamand:
     # ----- readings -------------------------------------------------------
 
     def _int(self, key: str) -> int:
-        try:
-            return int(float(self.data.get(key, "0")))
-        except ValueError:
-            return 0
+        return _whole(self.data.get(key, "0"))
 
     def temperature(self, channel: str) -> float | None:
         """Pit ('pit') or food probe ('p1'..'p3') in Celsius; None with no probe or offline."""
@@ -137,9 +174,10 @@ class Ikamand:
         if raw is None or raw in _NO_PROBE:
             return None
         try:
-            return float(raw)
+            value = float(raw)
         except ValueError:
             return None
+        return value if math.isfinite(value) else None
 
     @property
     def fan(self) -> int | None:
@@ -171,7 +209,7 @@ class Ikamand:
 
     def want(self, celsius: float) -> None:
         """Set the pit temperature to hold without sending it; the next poll sends it."""
-        self.wanted_target = self.last_target = max(MIN_TARGET, min(MAX_TARGET, round(celsius)))
+        self.wanted_target = self.last_target = _clamp(celsius)
         self._adopted = True
 
     async def async_set_target(self, celsius: float) -> None:
@@ -244,10 +282,7 @@ class Ikamand:
                 self.online = False
             return
         self._fails = 0
-        try:
-            device_clock = int(float(data["time"]))
-        except ValueError:
-            device_clock = 0
+        device_clock = _whole(data["time"])
         self.data = data
         if not self.online:
             self.online = True
@@ -259,9 +294,16 @@ class Ikamand:
             # A device that has just powered up has nothing to carry on with.
             self._adopted = True
             if device_clock >= _BOOT_SECONDS and data.get("acs") == "1":
-                self.wanted_target = self._int("tpt") or None
-                self._cook_end = float(self._int("sce"))
-                self.last_target = self.wanted_target or self.last_target
+                target, end = self._int("tpt"), float(self._int("sce"))
+                if target >= BOOST_TARGET and end - now < _RENEW_BEFORE:
+                    # Flat out and due to end soon: a boost, which must end when it was going to.
+                    # Taken as a target to hold it would be renewed for a day at a time. A cook
+                    # at this temperature has hours left, renewed as it is before its last hour.
+                    self.boost_until = end if end > now else None
+                else:
+                    self.wanted_target = target or None
+                    self.last_target = self.wanted_target or self.last_target
+                self._cook_end = end
 
         if now - self._last_post < _REPOST_GAP:
             return
