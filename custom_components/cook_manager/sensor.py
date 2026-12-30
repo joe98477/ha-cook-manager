@@ -18,7 +18,8 @@ from .engine import CookStatus
 from .engine.pit import PIT_HEATING, PIT_HIGH, PIT_IDLE, PIT_LOW, PIT_READY
 from .entity import HubEntity, IkamandEntity, PitEntity, SlotEntity
 from .ikamand import Ikamand
-from .manager import CookManager, Pit, Slot
+from .manager import CookManager
+from .models import Pit, Slot
 
 
 async def async_setup_entry(
@@ -85,7 +86,7 @@ def _iso(timestamp: float | None) -> str | None:
 
 def _user_name(manager: CookManager, user_id: str | None) -> str | None:
     """The name of the person a Home Assistant user is, for showing whose cook it is."""
-    person = manager._person_for_user(user_id)
+    person = manager.notifier.person_for_user(user_id)
     state = manager.hass.states.get(person) if person else None
     return state.name if state is not None else None
 
@@ -176,8 +177,8 @@ class StatusSensor(SlotEntity, SensorEntity):
             "grill_controller": slot.controller,
             "recipe": self.manager.recipe_label(slot),
             "notify": list(slot.notify),
-            "notify_summary": self.manager.notify_summary(slot),
-            "notify_choices": [list(item) for item in self.manager.notify_options().items()],
+            "notify_summary": self.manager.notifier.notify_summary(slot),
+            "notify_choices": [list(item) for item in self.manager.notifier.notify_options().items()],
             "alerts": list(self.manager.slot_alerts(slot)),
             "alerts_custom": slot.alerts is not None,
             "pit": slot.pit,

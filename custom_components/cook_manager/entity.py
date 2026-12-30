@@ -9,7 +9,8 @@ from homeassistant.helpers.entity import Entity
 
 from .const import DOMAIN, SIGNAL_UPDATE
 from .ikamand import Ikamand
-from .manager import CookManager, Pit, Slot
+from .manager import CookManager
+from .models import Pit, Slot
 
 
 class _CookManagerEntity(Entity):

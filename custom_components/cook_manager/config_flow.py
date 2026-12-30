@@ -32,7 +32,7 @@ from .const import (
     DEFAULT_STALE,
     DOMAIN,
 )
-from .manager import parse_pits
+from .options import parse_pits
 
 TITLE = "Cook Manager"
 

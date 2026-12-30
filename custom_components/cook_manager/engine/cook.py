@@ -1427,6 +1427,7 @@ class Cook:
             "grill_out_since": self._grill_out_since,
             "grill_last_alert": self._grill_last_alert,
             "grill_alerting": self._grill_alerting,
+            "rest_min": self._rest_min,
         }
 
     @classmethod
@@ -1505,6 +1506,7 @@ class Cook:
         cook._grill_out_since = data.get("grill_out_since")
         cook._grill_last_alert = data.get("grill_last_alert")
         cook._grill_alerting = data.get("grill_alerting")
+        cook._rest_min = data.get("rest_min")
         return cook
 
     def resume(self, now: float) -> None:

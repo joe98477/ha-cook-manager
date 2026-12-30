@@ -15,7 +15,7 @@ from custom_components.cook_manager.const import DOMAIN
 from custom_components.cook_manager.engine import Cook, RecipeError, build_stages, cook as cook_mod, parse_recipe
 from custom_components.cook_manager.engine.pit import PitWatch
 from custom_components.cook_manager.ikamand import Ikamand
-from custom_components.cook_manager.manager import load_recipe_files
+from custom_components.cook_manager.recipe_files import load_recipe_files
 
 from .test_ikamand import HOST, FakeIkamand
 from .test_integration import set_probes, setup
@@ -166,6 +166,62 @@ def test_a_pit_watch_keeps_its_alert_over_a_restart():
     assert cook_mod.EVENT_GRILL_OK in types(again.update(1500, 120.0))
 
 
+# What a cook does not keep over a restart, and why it need not. Anything else a cook holds has
+# to come back from as_dict and from_dict: the test below fails for a new attribute that is in
+# neither, which is how alerts came to be sent twice after a restart.
+REBUILT = {
+    "_display_temp": "handed in again",
+    "_display_delta": "handed in again",
+    "grill": "read again at the next tick",
+    "ambient": "read again at the next tick",
+    "_near": "read again at the next tick",
+    "estimate": "worked out again at the next sample",
+    "eta_seconds": "worked out again at the next sample",
+    "eta_at": "worked out again at the next sample",
+    "_meat_recent": "the last minute of readings",
+    "_back_count": "two readings in a row, counted again",
+    "_quiet_stage": "set and used within one update",
+    "_timed_progress": "worked out at every tick",
+    "_resumed_at": "set by the restart itself",
+}
+
+
+def _plain(value):
+    """An attribute as something that compares: a fall tracker without its last few readings."""
+    if isinstance(value, cook_mod._Fall):
+        return (value.open, value.ref, value.since, value.low)
+    if isinstance(value, list):
+        return [_plain(item) for item in value]
+    if hasattr(value, "as_dict"):
+        return value.as_dict()
+    return value
+
+
+@pytest.mark.parametrize("kind", ["plain", "probe lost", "lid", "wireless"])
+def test_what_a_cook_holds_is_kept_or_named(kind: str) -> None:
+    cook = Cook(
+        name="Roast",
+        stages=build_stages(None, rest_minutes=10),
+        target=60,
+        grill_target=120,
+        has_ambient=kind == "wireless",
+        turn_at=0.4,
+    )
+    cook.start(0)
+    for t in range(0, 3000, 15):
+        meat = 20 + t / 60 if t < 1500 else (None if kind == "probe lost" else min(20 + t / 60, 61))
+        grill = 120 if t < 1200 else (60 if kind == "lid" and t <= 1500 else 80)
+        near = (110 if t < 2000 else 40) if kind == "wireless" else None
+        cook.update(t, meat, grill, (120.0, 50.0), near)
+
+    again = Cook.from_dict(json.loads(json.dumps(cook.as_dict())))
+    assert set(REBUILT) <= set(vars(cook)), "REBUILT names an attribute the cook no longer has"
+    lost = [
+        name for name, value in vars(cook).items() if name not in REBUILT and _plain(value) != _plain(vars(again)[name])
+    ]
+    assert lost == [], f"not kept over a restart: add to Cook.as_dict and from_dict, or to REBUILT: {lost}"
+
+
 # ----- the iKamand ----------------------------------------------------------
 
 
@@ -297,10 +353,10 @@ async def test_two_cooks_of_one_name_keep_their_own_records(hass: HomeAssistant)
         await hass.async_block_till_done()
 
     folder = Path(hass.config.path("cook_manager/cooks"))
-    files = [item["file"] for item in manager.history]
+    files = [item["file"] for item in manager.history.items]
     try:
         assert len(files) == 2 and len(set(files)) == 2
-        assert await manager.async_delete_record(manager.history[0]["started_at"])
+        assert await manager.async_delete_record(manager.history.items[0]["started_at"])
         assert not (folder / files[0]).exists()
         assert (folder / files[1]).exists()
     finally:

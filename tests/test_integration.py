@@ -7,6 +7,8 @@ from unittest.mock import patch
 from homeassistant.config_entries import SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import HomeAssistantError
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
 
 from custom_components.cook_manager.const import DOMAIN, EVENT_COOK
@@ -179,10 +181,10 @@ async def test_cook_end_to_end(hass: HomeAssistant, hass_ws_client) -> None:
     messages = [call.data["message"] for call in notify]
     assert any("take it off" in message for message in messages)
     assert any("Done" in message for message in messages)
-    assert len(manager.history) == 1
-    assert manager.history[0]["recipe_id"] == "beef_roast"
-    assert manager.history[0]["weight_kg"] == 2.4
-    record_file = Path(hass.config.path("cook_manager/cooks")) / manager.history[0]["file"]
+    assert len(manager.history.items) == 1
+    assert manager.history.items[0]["recipe_id"] == "beef_roast"
+    assert manager.history.items[0]["weight_kg"] == 2.4
+    record_file = Path(hass.config.path("cook_manager/cooks")) / manager.history.items[0]["file"]
     record = json.loads(record_file.read_text(encoding="utf-8"))
 
     # The history card reads the list and the record over the websocket.
@@ -201,7 +203,7 @@ async def test_cook_end_to_end(hass: HomeAssistant, hass_ws_client) -> None:
     assert (await client.receive_json())["error"]["code"] == "not_found"
     await client.send_json_auto_id({"type": "cook_manager/delete_record", "started_at": listed[0]["started_at"]})
     assert (await client.receive_json())["result"] == {"cooks": []}
-    assert manager.history == [] and not record_file.exists()
+    assert manager.history.items == [] and not record_file.exists()
     await client.send_json_auto_id({"type": "cook_manager/record", "file": record_file.name})
     assert (await client.receive_json())["error"]["code"] == "not_found"
     assert record["format"] == 3
@@ -250,7 +252,7 @@ async def test_previous_stage_brings_a_finished_cook_back(hass: HomeAssistant) -
         assert hass.states.get("sensor.cook_1").state == "resting"
         await tick(20 * 60 + 15, "41")
         assert hass.states.get("sensor.cook_1").state == "done"
-        assert len(manager.history) == 1 and manager.history[0]["max_meat"] == 41.0
+        assert len(manager.history.items) == 1 and manager.history.items[0]["max_meat"] == 41.0
 
         calls = len(climate)
         await hass.services.async_call("button", "press", {"entity_id": "button.cook_1_previous_stage"}, blocking=True)
@@ -276,7 +278,7 @@ async def test_previous_stage_brings_a_finished_cook_back(hass: HomeAssistant) -
         assert hass.states.get("sensor.cook_1").state == "done"
 
     # Finished twice, in the history once, with the whole cook.
-    assert len(manager.history) == 1 and manager.history[0]["max_meat"] == 61.0
+    assert len(manager.history.items) == 1 and manager.history.items[0]["max_meat"] == 61.0
 
 
 async def test_a_finished_cook_leaves_its_slot_by_itself(hass: HomeAssistant) -> None:
@@ -323,7 +325,7 @@ async def test_a_finished_cook_leaves_its_slot_by_itself(hass: HomeAssistant) ->
         await tick(90, "27")
         assert hass.states.get("sensor.cook_1").state == "idle"
         assert hass.states.get("binary_sensor.cook_1_attention").state == "off"
-        assert events.count("stopped") == 1 and len(manager.history) == 1
+        assert events.count("stopped") == 1 and len(manager.history.items) == 1
         assert len(notify) == sent  # nothing is sent about it
         # The slot is free, with its setup kept, and the probe reads as a probe again.
         assert manager.slots[0].claimed_at is None and manager.slots[0].probe == "sensor.probe_a"
@@ -369,6 +371,17 @@ async def test_degrees_to_go_are_converted_as_a_difference(hass: HomeAssistant, 
         await hass.async_block_till_done()
     assert [call.data["message"] for call in notify] == ["151°, 7° to go"]
     assert "convert_interval" not in caplog.text
+
+
+async def test_a_start_cook_with_a_mistake_changes_nothing(hass: HomeAssistant) -> None:
+    """The name, probe and recipe were once set before the doneness was found to be wrong."""
+    entry = await setup(hass)
+    slot = entry.runtime_data.slot(1)
+    for mistake in ({"doneness": "blue"}, {"recipe": "no_such_recipe"}, {"pit": "No such pit"}):
+        call = {"slot": 1, "name": "Roast", "probe": "sensor.probe_a", "recipe": "beef_roast", **mistake}
+        with pytest.raises(HomeAssistantError):
+            await hass.services.async_call(DOMAIN, "start_cook", call, blocking=True)
+        assert (slot.name, slot.probe, slot.recipe_id, slot.cook) == ("", None, None, None)
 
 
 async def test_cook_survives_reload(hass: HomeAssistant) -> None:

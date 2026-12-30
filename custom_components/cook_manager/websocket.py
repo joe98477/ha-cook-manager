@@ -39,7 +39,7 @@ def ws_history(hass: HomeAssistant, connection: websocket_api.ActiveConnection, 
 async def ws_record(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     """One cook's record: details, stages, events and the full curve."""
     manager = _manager(hass)
-    record = await manager.async_read_record(msg["file"]) if manager else None
+    record = await manager.history.async_read(msg["file"]) if manager else None
     if record is None:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "That cook's record was not found")
         return

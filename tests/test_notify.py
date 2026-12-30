@@ -334,12 +334,12 @@ async def test_a_phone_near_its_daily_limit_gets_fewer_updates(hass: HomeAssista
         meat = await climb(10, 20.0)
         assert 5 <= len(calls["sam"]) <= 11  # every second degree this far from 70
         # 400 pushes already today: every five minutes.
-        manager._pushes["mobile_app_sam_phone"] = (manager._pushes["mobile_app_sam_phone"][0], 400)
+        manager.notifier._pushes["mobile_app_sam_phone"] = (manager.notifier._pushes["mobile_app_sam_phone"][0], 400)
         count = len(calls["sam"])
         meat = await climb(10, meat)
         assert len(calls["sam"]) - count == 2
         # 470: no more updates, but the alerts still go.
-        manager._pushes["mobile_app_sam_phone"] = (manager._pushes["mobile_app_sam_phone"][0], 470)
+        manager.notifier._pushes["mobile_app_sam_phone"] = (manager.notifier._pushes["mobile_app_sam_phone"][0], 470)
         count = len(calls["sam"])
         meat = await climb(5, meat)
         assert len(calls["sam"]) == count

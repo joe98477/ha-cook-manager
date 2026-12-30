@@ -24,6 +24,8 @@ Fixes from a review of the whole integration.
   deleting either removed the other's curve.
 - Fixed: a setup that would not load after `start_cook` was given a target that is not a number.
 - Fixed: an iKamand answering with a value that is not a number stopped being read.
+- Fixed: `start_cook` with an unknown recipe, doneness or pit had already changed the slot's
+  name, probes and recipe before it failed. It now changes nothing.
 - **Changed: only an administrator can delete a cook from the history.**
 - **Changed: recipe files are plain YAML.** `!include`, `!secret` and `!env_var` are no longer
   followed in files under `cook_manager/recipes/`.

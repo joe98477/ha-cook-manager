@@ -11,7 +11,8 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from . import CookManagerConfigEntry
 from .entity import IkamandEntity, PitEntity
 from .ikamand import Ikamand
-from .manager import CookManager, Pit
+from .manager import CookManager
+from .models import Pit
 
 
 async def async_setup_entry(

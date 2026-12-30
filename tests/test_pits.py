@@ -605,8 +605,8 @@ async def test_a_cook_by_the_clock_with_no_probe(hass: HomeAssistant) -> None:
         assert hass.states.get("sensor.cook_1").state == "done"
     kinds = [event["type"] for event in events if event["slot"] == 1]
     assert "probe_lost" not in kinds and "stalled" not in kinds
-    assert manager.history[0]["timed"] is True and manager.history[0]["minutes"] == 15
-    assert manager.history[0]["pit"] == "Kamado Joe"
+    assert manager.history.items[0]["timed"] is True and manager.history.items[0]["minutes"] == 15
+    assert manager.history.items[0]["pit"] == "Kamado Joe"
 
 
 async def test_a_timed_cook_outside_any_pit_and_without_a_turn(hass: HomeAssistant) -> None:

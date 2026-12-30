@@ -10,7 +10,8 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from . import CookManagerConfigEntry
 from .const import OPTION_MANUAL, OPTION_NONE
 from .entity import PitEntity, SlotEntity
-from .manager import CookManager, Pit, Slot
+from .manager import CookManager
+from .models import Pit, Slot
 
 
 async def async_setup_entry(

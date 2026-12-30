@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from functools import partial
-import json
 import logging
 import math
 from pathlib import Path
@@ -30,7 +27,6 @@ from homeassistant.helpers.event import async_track_state_change_event, async_tr
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util, slugify
 from homeassistant.util.unit_conversion import TemperatureConverter
-import yaml
 
 from .const import (
     ALERT_GROUPS,
@@ -48,7 +44,6 @@ from .const import (
     CONF_PROBES,
     CONF_SLOTS,
     CONF_STALE,
-    COOK_RECORD_DIR,
     DEFAULT_ALERTS,
     DEFAULT_GRILL_TARGET,
     DEFAULT_GRILL_TOLERANCE,
@@ -60,24 +55,19 @@ from .const import (
     DEFAULT_TARGET,
     DOMAIN,
     EVENT_COOK,
-    HISTORY_LIMIT,
     IKAMAND_CHANNELS,
     IKAMAND_POLL_SECONDS,
     IKAMAND_PREFIX,
     LINK_DOCKED_CLASSES,
     LINK_GRACE_SECONDS,
-    NOTIFY_ALL,
-    NOTIFY_COLOR,
     NOTIFY_STARTER,
     OPTION_MANUAL,
     OPTION_NONE,
     OPTION_STANDARD,
-    PIT_EMOJI,
     SIGNAL_UPDATE,
     STORAGE_KEY,
     STORAGE_VERSION,
     TICK_SECONDS,
-    URGENT_EVENTS,
     USER_RECIPE_DIR,
 )
 from .engine import (
@@ -86,36 +76,21 @@ from .engine import (
     CookStatus,
     PitWatch,
     Recipe,
-    RecipeError,
     build_stages,
-    parse_recipe,
     timed_stages,
 )
 from .engine.cook import EVENT_DONE, EVENT_STAGE, EVENT_STOPPED
+from .history import CookHistory
 from .ikamand import Ikamand
+from .models import Pit, Slot, stored_number
+from .notifications import NOTIFICATION_CLEARED, Notifier
+from .options import parse_hosts, parse_ignored, parse_pits
+from .recipe_files import load_recipe_files
 
 try:  # a difference between two temperatures: no 32 to take off for Fahrenheit
     from homeassistant.util.unit_conversion import TemperatureDeltaConverter
 except ImportError:  # Home Assistant before the converter was split off
     TemperatureDeltaConverter = None  # type: ignore[assignment,misc]
-
-NOTIFICATION_CLEARED = "mobile_app_notification_cleared"
-# A cook's live notification is pushed again when what it shows has changed, at most this often...
-LIVE_SECONDS = 60
-# ...when the finish time has moved by this much or this share of the time left, whichever is
-# more (the phone counts down to it by itself; an estimate hours out moves about)...
-LIVE_FINISH_SHIFT = 120
-LIVE_FINISH_SHARE = 0.1
-# ...when the grill has moved this far from what was last sent, so a wavering degree is not news...
-LIVE_GRILL_MOVE = 5.0
-# ...and the meat by each degree in the last stretch, by every second one before it.
-LIVE_MEAT_NEAR = 10.0
-# The Home Assistant app allows 500 pushes a day per phone through its cloud relay (resetting at
-# midnight UTC). Past this many a phone's live notifications slow down, past the second they stop;
-# alerts are always sent.
-LIVE_BUDGET_SLOW = 400
-LIVE_BUDGET_STOP = 470
-LIVE_SLOW_SECONDS = 5 * 60
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -125,169 +100,9 @@ _CLAIM_SECONDS = 300.0  # a slot taken this recently is not handed to someone el
 # of the meat (pulled, docked, switched off, or there was none), and after this long regardless.
 DONE_CLEAR_SECONDS = 30 * 60
 DONE_CLEAR_LIMIT = 6 * 3600
-_MIN_HISTORY_SECONDS = 300
 SAVE_SECONDS = 30  # a running cook is written this often, so a crash loses no more than this
 SAVE_SOON_SECONDS = 1
 _PROBE_NUMBER = re.compile(r"probe_?(\d+)")
-
-
-@dataclass
-class Slot:
-    """One cook slot: what the user has chosen, and the cook when one is running."""
-
-    index: int
-    name: str = ""
-    probe: str | None = None
-    grill_probe: str | None = None
-    controller: str | None = None
-    recipe_id: str | None = None
-    doneness_id: str | None = None
-    target: float = DEFAULT_TARGET
-    grill_target: float = DEFAULT_GRILL_TARGET
-    weight_kg: float = 0.0
-    pit: str | None = None  # id of the pit the cook is in; its grill probe, target and controller rule
-    minutes: float = 0.0  # above zero: a cook by the clock, for this many minutes
-    turn: bool | None = None  # turn reminder half-way through a cook by the clock; None = as the recipe has it
-    claimed_at: float | None = None  # when someone took the slot for a cook; None = free for the next one
-    # Who gets this cook's alerts: any of starter, all, and person entity ids.
-    notify: list[str] = field(default_factory=lambda: [NOTIFY_STARTER])
-    alerts: list[str] | None = None  # alert switches for this cook; None = the setup default
-    started_by: str | None = None  # Home Assistant user id of whoever started the cook
-    cook: Cook | None = None
-    # The cook's live notification on the phones, kept up to date while the cook runs: event (the
-    # last alert, or None), at (its time), sent (the status last sent, to compare), sent_at,
-    # finish (the time the phone counts down to, or None).
-    notice: dict[str, Any] | None = None
-    notice_dismissed: bool = False  # swiped away: not put back until the next alert
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "index": self.index,
-            "name": self.name,
-            "probe": self.probe,
-            "grill_probe": self.grill_probe,
-            "controller": self.controller,
-            "recipe_id": self.recipe_id,
-            "doneness_id": self.doneness_id,
-            "target": self.target,
-            "grill_target": self.grill_target,
-            "weight_kg": self.weight_kg,
-            "pit": self.pit,
-            "minutes": self.minutes,
-            "turn": self.turn,
-            "claimed_at": self.claimed_at,
-            "notify": self.notify,
-            "alerts": self.alerts,
-            "started_by": self.started_by,
-            "cook": self.cook.as_dict() if self.cook else None,
-        }
-
-
-@dataclass
-class Pit:
-    """One pit: the probe that reads it, what holds its temperature, and its target.
-
-    The cooks in it share all three. `watch` is there while the pit is lit.
-    """
-
-    id: str
-    name: str
-    order: int = 0
-    probe: str | None = None
-    controller: str | None = None
-    target: float = DEFAULT_GRILL_TARGET
-    started_by: str | None = None  # Home Assistant user id of whoever lit it
-    watch: PitWatch | None = None
-
-    @property
-    def active(self) -> bool:
-        return self.watch is not None
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "id": self.id,
-            "probe": self.probe,
-            "controller": self.controller,
-            "target": self.target,
-            "started_by": self.started_by,
-            "watch": self.watch.as_dict() if self.watch else None,
-        }
-
-
-def parse_pits(names: Any) -> dict[str, str]:
-    """Pit names from the setup options -> {id: name}, in order, without blanks or repeats."""
-    pits: dict[str, str] = {}
-    for name in names or []:
-        name = str(name).strip()
-        pit_id = slugify(name)
-        if name and pit_id and pit_id not in pits:
-            pits[pit_id] = name
-    return pits
-
-
-def parse_ignored(text: str | None) -> list[float]:
-    """'-1, 0' -> [-1.0, 0.0]; anything unparseable is skipped."""
-    values: list[float] = []
-    for part in (text or "").replace(";", ",").split(","):
-        try:
-            values.append(float(part.strip()))
-        except ValueError:
-            continue
-    return values
-
-
-def parse_hosts(text: str | None) -> list[str]:
-    """'192.168.1.20, http://grill.local/' -> ['192.168.1.20', 'grill.local']."""
-    hosts: list[str] = []
-    for part in re.split(r"[,;\s]+", text or ""):
-        host = part.strip().removeprefix("http://").strip("/")
-        if host and host not in hosts:
-            hosts.append(host)
-    return hosts
-
-
-def load_recipe_files(builtin: Path, user_dir: Path) -> tuple[dict[str, Recipe], list[str]]:
-    """Read built-in and user recipes. Runs in the executor."""
-    recipes: dict[str, Recipe] = {}
-    problems: list[str] = []
-    files: list[tuple[Path, str]] = [(builtin, "built-in")]
-    if user_dir.is_dir():
-        files.extend((path, "user") for path in sorted(user_dir.glob("*.yaml")))
-    for path, source in files:
-        try:
-            # Plain YAML only: Home Assistant's own loader would follow !include, !secret and
-            # !env_var in a recipe copied from someone else, into names that go out in alerts.
-            content = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except (yaml.YAMLError, OSError, UnicodeDecodeError) as err:
-            problems.append(f"{path.name}: {err}")
-            continue
-        if content is None:
-            continue  # an empty file
-        items = content if isinstance(content, list) else [content]
-        for item in items:
-            try:
-                recipe = parse_recipe(item, source=source)
-            except RecipeError as err:
-                problems.append(f"{path.name}: {err}")
-                continue
-            recipes[recipe.id] = recipe
-    return recipes, problems
-
-
-def _stored_number(value: Any, default: float) -> float:
-    """A number out of the store. Anything else (a null, where a NaN was written) is the default."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        return default
-    return float(value)
-
-
-def _write_record(path: Path, record: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
-
-
-def _read_record(path: Path) -> dict[str, Any]:
-    return json.loads(path.read_text(encoding="utf-8"))
 
 
 class CookManager:
@@ -300,10 +115,12 @@ class CookManager:
         self.slot_count = int(options.get(CONF_SLOTS, DEFAULT_SLOTS))
         self.probe_entities: list[str] = list(options.get(CONF_PROBES, []))
         self.controller_entities: list[str] = list(options.get(CONF_CONTROLLERS, []))
-        self.notify_services: list[str] = list(options.get(CONF_NOTIFY, []))
-        self.notify_url: str = (options.get(CONF_NOTIFY_URL) or "").strip()
-        # Pushes sent to each phone today (UTC): service -> (date, count). For the app's daily limit.
-        self._pushes: dict[str, tuple[str, int]] = {}
+        self.notifier = Notifier(
+            hass,
+            self,
+            services=list(options.get(CONF_NOTIFY, [])),
+            url=(options.get(CONF_NOTIFY_URL) or "").strip(),
+        )
         self.default_alerts: list[str] = [
             key for key in options.get(CONF_ALERTS, DEFAULT_ALERTS) if key in ALERT_GROUPS
         ]
@@ -339,7 +156,7 @@ class CookManager:
         }
         self._ambients: set[str] | None = None
         self.recipes: dict[str, Recipe] = {}
-        self.history: list[dict[str, Any]] = []
+        self.history = CookHistory(hass)
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._save_due: float | None = None  # monotonic time of the save that is on its way
         self._unsubs: list[Any] = []
@@ -349,7 +166,7 @@ class CookManager:
     async def async_setup(self) -> None:
         await self.async_reload_recipes()
         stored = await self._store.async_load() or {}
-        self.history = list(stored.get("history", []))
+        self.history.items = list(stored.get("history", []))
         for item in stored.get("pits", []):
             pit = self.pits.get(item.get("id"))
             if pit is not None:
@@ -375,7 +192,7 @@ class CookManager:
         if watched:
             self._unsubs.append(async_track_state_change_event(self.hass, watched, self._on_source_change))
         self._unsubs.append(async_track_time_interval(self.hass, self._async_tick, timedelta(seconds=TICK_SECONDS)))
-        self._unsubs.append(self.hass.bus.async_listen(NOTIFICATION_CLEARED, self._on_notification_cleared))
+        self._unsubs.append(self.hass.bus.async_listen(NOTIFICATION_CLEARED, self.notifier.on_cleared))
         if self.ikamands:
             # A cook that was running keeps its grill target on the controller.
             for slot in self.slots:
@@ -409,11 +226,11 @@ class CookManager:
         slot.controller = data.get("controller")
         slot.recipe_id = data.get("recipe_id") if data.get("recipe_id") in self.recipes else None
         slot.doneness_id = data.get("doneness_id")
-        slot.target = _stored_number(data.get("target"), DEFAULT_TARGET)
-        slot.grill_target = _stored_number(data.get("grill_target"), DEFAULT_GRILL_TARGET)
-        slot.weight_kg = _stored_number(data.get("weight_kg"), 0.0)
+        slot.target = stored_number(data.get("target"), DEFAULT_TARGET)
+        slot.grill_target = stored_number(data.get("grill_target"), DEFAULT_GRILL_TARGET)
+        slot.weight_kg = stored_number(data.get("weight_kg"), 0.0)
         slot.pit = data.get("pit") if data.get("pit") in self.pits else None
-        slot.minutes = _stored_number(data.get("minutes"), 0.0)
+        slot.minutes = stored_number(data.get("minutes"), 0.0)
         slot.turn = data.get("turn")
         slot.claimed_at = data.get("claimed_at")
         stored = data.get("notify") or [NOTIFY_STARTER]
@@ -432,7 +249,7 @@ class CookManager:
     def _restore_pit(self, pit: Pit, data: dict[str, Any]) -> None:
         pit.probe = data.get("probe")
         pit.controller = data.get("controller")
-        pit.target = _stored_number(data.get("target"), DEFAULT_GRILL_TARGET)
+        pit.target = stored_number(data.get("target"), DEFAULT_GRILL_TARGET)
         pit.started_by = data.get("started_by")
         if data.get("watch"):
             try:
@@ -458,7 +275,7 @@ class CookManager:
             "slots": [slot.as_dict() for slot in self.slots],
             "pits": [pit.as_dict() for pit in self.pits.values()],
             "ikamands": {host: device.as_dict() for host, device in self.ikamands.items()},
-            "history": self.history,
+            "history": self.history.items,
         }
 
     def _schedule_save(self, delay: float = SAVE_SECONDS) -> None:
@@ -1090,7 +907,7 @@ class CookManager:
             return
         if not force and self.pit_slots(pit, cooking=True):
             raise HomeAssistantError(f"A cook is still on in {pit.name}. Stop it first.")
-        await self._async_clear_pit_notification(pit)
+        await self.notifier.async_clear_pit(pit)
         pit.watch = None
         for slot in self.pit_slots(pit):
             self._follow_pit(slot)
@@ -1106,7 +923,7 @@ class CookManager:
         """
         if pit.watch is None or pit.watch.idle:
             return
-        await self._async_clear_pit_notification(pit)
+        await self.notifier.async_clear_pit(pit)
         pit.watch.rest(time.time())
         self._fire_pit(pit, "pit_idle", f"{pit.name}: nothing on, no more alerts")
         self._changed()
@@ -1121,7 +938,7 @@ class CookManager:
         for event in events:
             self._fire_pit(pit, event.type, event.message, event.data)
             if event.notify and any(event.type in ALERT_GROUPS[key] for key in self.default_alerts):
-                await self._async_notify_pit(pit, event)
+                await self.notifier.async_notify_pit(pit, event)
 
     def _blank(self, slot: Slot) -> None:
         """Clear a slot of what the last cook left in it."""
@@ -1283,7 +1100,7 @@ class CookManager:
             any_active = True
             if events:
                 await self._async_handle_events(slot, events)
-            await self._async_refresh_notification(slot, now)
+            await self.notifier.async_refresh(slot, now)
         for pit in self.pits.values():
             if pit.watch is None:
                 continue
@@ -1358,20 +1175,16 @@ class CookManager:
             if cook is not None and ended:
                 await self._async_record_cook(slot, cook)
             if event.type == EVENT_STOPPED:
-                await self._async_clear_notification(slot)
+                await self.notifier.async_clear(slot)
                 # The slot is free for the next cook, which may be someone else's: its alerts
                 # go to whoever starts it. What was set up stays, for cooking the same again.
                 slot.notify = [NOTIFY_STARTER]
                 slot.claimed_at = None
             elif event.notify and any(event.type in ALERT_GROUPS[key] for key in self.slot_alerts(slot)):
-                await self._async_notify(slot, cook, event)
+                await self.notifier.async_notify(slot, cook, event)
 
     async def _async_record_cook(self, slot: Slot, cook: Cook) -> None:
-        """Write the finished cook to its own file and add it to the history index."""
-        if cook.started_at is None or cook.finished_at is None:
-            return
-        if cook.finished_at - cook.started_at < _MIN_HISTORY_SECONDS:
-            return
+        """Put the finished cook in the history, with where its readings came from."""
         labels = {**self.probe_labels(), **self.controller_labels()}
         record = cook.record()
         record["sources"] = {
@@ -1391,42 +1204,12 @@ class CookManager:
                 "kind": "ikamand" if built_in else "climate",
                 "output": "fan percent" if built_in else "heating as 100, idle or off as 0",
             }
-        # A cook brought back from done and finished again goes to the file it had. Any other
-        # cook gets a file of its own: two of the same name started in the same minute would
-        # otherwise share one, and deleting either would take the other's curve with it.
-        earlier = next((item for item in self.history if item.get("started_at") == cook.started_at), None)
-        filename: str | None = earlier.get("file") if earlier else None
-        if filename is None:
-            started = dt_util.as_local(dt_util.utc_from_timestamp(cook.started_at))
-            slug = re.sub(r"[^a-z0-9]+", "_", cook.name.lower()).strip("_") or "cook"
-            taken = {item.get("file") for item in self.history}
-            stem = f"{started:%Y%m%d-%H%M}_{slug}"
-            filename = f"{stem}.json"
-            number = 1
-            while filename in taken:
-                number += 1
-                filename = f"{stem}_{number}.json"
-        folder = Path(self.hass.config.path(COOK_RECORD_DIR))
-        try:
-            await self.hass.async_add_executor_job(_write_record, folder / filename, record)
-        except OSError as err:
-            _LOGGER.warning("Cook record %s could not be written: %s", filename, err)
-            filename = None
-        # A cook brought back from done and finished again replaces its earlier entry.
-        self.history = [item for item in self.history if item.get("started_at") != cook.started_at]
-        self.history.insert(0, {**cook.summary(), "pit": pit.name if pit else None, "file": filename})
-        dropped = [item["file"] for item in self.history[HISTORY_LIMIT:] if item.get("file")]
-        del self.history[HISTORY_LIMIT:]
-        for name in dropped:  # off the end of the list: its file goes too
-            try:
-                await self.hass.async_add_executor_job(partial((folder / name).unlink, missing_ok=True))
-            except OSError as err:
-                _LOGGER.warning("Cook record %s could not be removed: %s", name, err)
+        await self.history.async_add(cook, record, pit.name if pit else None)
 
     def history_list(self) -> list[dict[str, Any]]:
         """Finished cooks, newest first, each with the icon of its recipe."""
         cooks = []
-        for item in self.history:
+        for item in self.history.items:
             recipe = self.recipes.get(item.get("recipe_id") or "")
             icon = DEFAULT_STYLE[0]
             if recipe is not None:
@@ -1434,344 +1217,14 @@ class CookManager:
             cooks.append({**item, "icon": icon})
         return cooks
 
-    async def async_read_record(self, filename: str) -> dict[str, Any] | None:
-        """The stored record of a cook in the history, or None when its file is gone."""
-        if not any(item.get("file") == filename for item in self.history):
-            return None  # only files this integration wrote
-        path = Path(self.hass.config.path(COOK_RECORD_DIR)) / filename
-        try:
-            return await self.hass.async_add_executor_job(_read_record, path)
-        except (OSError, ValueError) as err:
-            _LOGGER.warning("Cook record %s could not be read: %s", filename, err)
-            return None
-
     async def async_delete_record(self, started_at: float) -> bool:
         """Take a cook out of the history and remove its file. False when it is not there."""
-        item = next((item for item in self.history if item.get("started_at") == started_at), None)
-        if item is None:
+        if not await self.history.async_delete(started_at):
             return False
-        self.history.remove(item)
         self._schedule_save(SAVE_SOON_SECONDS)
-        if item.get("file"):
-            path = Path(self.hass.config.path(COOK_RECORD_DIR)) / item["file"]
-            try:
-                await self.hass.async_add_executor_job(partial(path.unlink, missing_ok=True))
-            except OSError as err:
-                _LOGGER.warning("Cook record %s could not be removed: %s", item["file"], err)
         return True
 
-    # ----- notifications --------------------------------------------------
-
-    def _people(self) -> dict[str, str]:
-        """Person entity id -> name, for people who have a phone with the Home Assistant app."""
-        people: dict[str, str] = {}
-        for state in self.hass.states.async_all("person"):
-            if self._person_services(state.entity_id):
-                people[state.entity_id] = state.name
-        return people
-
-    def notify_options(self) -> dict[str, str]:
-        """Choices for a slot's Notify select: value -> label."""
-        options = {NOTIFY_STARTER: "Whoever starts the cook", NOTIFY_ALL: "Everyone"}
-        for entity_id, name in sorted(self._people().items(), key=lambda item: item[1].lower()):
-            options[entity_id] = name if name not in options.values() else f"{name} ({entity_id})"
-        return options
-
-    def _person_services(self, person_id: str) -> list[str]:
-        """Notify service names of the phones a person carries (Home Assistant app only)."""
-        state = self.hass.states.get(person_id)
-        if state is None:
-            return []
-        entities = er.async_get(self.hass)
-        devices = dr.async_get(self.hass)
-        services: list[str] = []
-        for tracker in state.attributes.get("device_trackers", []):
-            entry = entities.async_get(tracker)
-            if entry is None or entry.platform != "mobile_app" or entry.device_id is None:
-                continue
-            device = devices.async_get(entry.device_id)
-            if device is None:
-                continue
-            for name in (device.name, device.name_by_user):
-                service = slugify(f"mobile_app_{name}") if name else None
-                if service and self.hass.services.has_service("notify", service):
-                    if service not in services:
-                        services.append(service)
-                    break
-        return services
-
-    def _person_for_user(self, user_id: str | None) -> str | None:
-        if not user_id:
-            return None
-        for state in self.hass.states.async_all("person"):
-            if state.attributes.get("user_id") == user_id:
-                return state.entity_id
-        return None
-
-    def notify_summary(self, slot: Slot) -> str:
-        """Who a slot's alerts go to, in words. Names the starter once a cook is running."""
-        options = self.notify_options()
-        names: list[str] = []
-        for value in slot.notify:
-            label = options.get(value, value)
-            if value == NOTIFY_STARTER and slot.cook is not None and slot.cook.active:
-                person = self._person_for_user(slot.started_by)
-                state = self.hass.states.get(person) if person else None
-                label = state.name if state is not None else "Everyone"
-            if label not in names:
-                names.append(label)
-        return ", ".join(names)
-
-    def recipients(self, slot: Slot) -> list[str]:
-        """Notify service names for a slot's alerts.
-
-        The slot lists who: whoever started the cook, everyone (the list from the setup options),
-        and named people. The setup list is also the fallback when nobody on the slot's list has
-        a phone that can be found (or the cook was started by an automation).
-        """
-        everyone = [s.split(".", 1)[1] if s.startswith("notify.") else s for s in self.notify_services]
-        everyone = [name for name in everyone if self.hass.services.has_service("notify", name)]
-        services: list[str] = []
-        for value in slot.notify:
-            if value == NOTIFY_ALL:
-                found = everyone
-            else:
-                person = self._person_for_user(slot.started_by) if value == NOTIFY_STARTER else value
-                found = self._person_services(person) if person else []
-            services.extend(name for name in found if name not in services)
-        return services or everyone
-
-    def pushes_today(self, service: str) -> int:
-        day, count = self._pushes.get(service, ("", 0))
-        return count if day == dt_util.utcnow().date().isoformat() else 0
-
-    async def _async_send(self, service: str, payload: dict[str, Any]) -> None:
-        if service.startswith("mobile_app_") and payload.get("message") != "clear_notification":
-            # Notification commands (clearing one) do not count towards the app's limit.
-            self._pushes[service] = (dt_util.utcnow().date().isoformat(), self.pushes_today(service) + 1)
-        try:
-            await self.hass.services.async_call("notify", service, payload, blocking=False)
-        except HomeAssistantError as err:
-            _LOGGER.warning("Notification through notify.%s failed: %s", service, err)
-
-    def _notify_style(self, cook: Cook | None) -> tuple[str, str]:
-        """(icon, emoji) for a cook's phone notifications: the recipe's own, or its category's."""
-        recipe = self.recipes.get(cook.recipe_id) if cook is not None and cook.recipe_id else None
-        if recipe is None:
-            return DEFAULT_STYLE
-        icon, emoji = CATEGORY_STYLE.get(recipe.category, DEFAULT_STYLE)
-        return recipe.icon or icon, recipe.emoji or emoji
-
-    def _live(self, cook: Cook, now: float) -> tuple[dict[str, Any], float | None]:
-        """What keeps a phone's notification live: Android's Live Update (iOS: Live Activity), a
-        clock counting down to the finish on the phone itself, a progress bar, and the meat
-        temperature in the status bar chip when there is nothing to count down to.
-
-        Returns the data and the time counted down to (None when there is none).
-        """
-        data: dict[str, Any] = {"live_update": True, "sticky": "true"}
-        if not cook.active:
-            data["progress"] = -1  # done: no bar
-            return data, None
-        left = cook.remaining_seconds(now)
-        counting = left is not None and not (cook.awaiting_pull or cook.waiting or cook.off_heat or cook.stalled)
-        progress = cook.progress()
-        stage = cook.stage
-        if cook.status == CookStatus.RESTING and left is not None and stage is not None and stage.until_value:
-            progress = 100.0 * (1.0 - left / (float(stage.until_value) * 60.0))
-        if progress is not None:
-            data.update({"progress": round(min(max(progress, 0.0), 100.0)), "progress_max": 100})
-        else:
-            data["progress"] = -1
-        finish = None
-        if counting:
-            finish = float(round(now + left))
-            data.update({"chronometer": True, "when": int(finish)})
-        meat = cook.meat_text()
-        if meat is not None:
-            data["critical_text"] = meat  # the chip; the clock takes its place while it counts down
-        return data, finish
-
-    @staticmethod
-    def _live_key(cook: Cook, now: float) -> str | None:
-        """What a live notification says, less the time and the grill: changed, it is news."""
-        far = cook.meat is not None and not cook.timed and cook.meat < cook.pull_temp - LIVE_MEAT_NEAR
-        return cook.status_line(now, with_time=False, with_grill=False, meat_step=2 if far else None)
-
-    async def _async_notify(
-        self, slot: Slot, cook: Cook | None, event: CookEvent | None, *, refresh: bool = False
-    ) -> None:
-        """One notification per cook, live on phones and updated in place; plain text elsewhere.
-
-        `event` is a new alert, which sounds. With `refresh` it is the cook's live notification
-        brought up to date without a sound, under it the last alert (if any) with its time.
-        """
-        name = cook.name if cook else slot.name or f"Cook {slot.index}"
-        now = time.time()
-        alert = None
-        if event is not None:
-            alert = event.message
-            if alert.startswith(f"{name}: "):
-                alert = alert[len(name) + 2 :]
-            alert = alert[:1].upper() + alert[1:]
-        urgent = event is not None and event.type in URGENT_EVENTS and not refresh
-        icon, emoji = self._notify_style(cook)
-        pit = self.pit_of(slot)
-        if not refresh or slot.notice is None:
-            slot.notice = {"event": event, "at": now, "sent": None, "sent_at": now, "finish": None}
-        if not refresh:
-            slot.notice_dismissed = False
-        notice = slot.notice
-        live: dict[str, Any] = {}
-        finish = None
-        status = None
-        if cook is not None:
-            live, finish = self._live(cook, now)
-            status = cook.status_line(now, with_time=finish is None)
-            notice.update(sent=self._live_key(cook, now), grill=cook.grill, sent_at=now, finish=finish)
-        last = notice["event"]
-        if refresh and last is not None:
-            at = dt_util.as_local(dt_util.utc_from_timestamp(notice["at"]))
-            text = last.message
-            text = text[len(name) + 2 :] if text.startswith(f"{name}: ") else text
-            alert = f"{text[:1].upper()}{text[1:]} ({at.strftime('%I:%M %p').lstrip('0').lower()})"
-        # An alert leads with itself; an update leads with where the cook stands.
-        lines = [alert, status] if not refresh else [status, alert]
-        phone_message = "\n".join(line for line in lines if line) or name
-        for service in self.recipients(slot):
-            if service.startswith("mobile_app_"):
-                if refresh and self.pushes_today(service) >= LIVE_BUDGET_STOP:
-                    continue
-                title = f"{emoji} {name}" + (f" · {pit.name}" if pit else "")
-                data = self._phone_data(f"cook_manager_{slot.index}", icon, urgent)
-                data.update(live)
-                if refresh or event is None:
-                    # An update of what is already showing: no sound, no screen waking, and on the
-                    # channel the last alert used, so Android updates it rather than posting anew.
-                    kept = last is not None and last.type in URGENT_EVENTS
-                    data.update(
-                        {
-                            "channel": "Cook alerts" if kept else "Cook updates",
-                            "importance": "high" if kept else "default",
-                            "alert_once": True,
-                            "push": {"interruption-level": "passive"},
-                        }
-                    )
-                await self._async_send(service, {"title": title, "message": phone_message, "data": data})
-            elif alert is not None and not refresh:
-                await self._async_send(service, {"title": name, "message": alert})
-
-    def _phone_data(self, tag: str, icon: str, urgent: bool) -> dict[str, Any]:
-        """What a phone with the Home Assistant app is sent besides the title and the message."""
-        data: dict[str, Any] = {
-            "notification_icon": icon,
-            "color": NOTIFY_COLOR,
-            "tag": tag,
-            "group": "cook_manager",
-            "channel": "Cook alerts" if urgent else "Cook updates",
-            "importance": "high" if urgent else "default",
-            "push": {"interruption-level": "time-sensitive" if urgent else "active"},
-        }
-        if urgent:
-            data.update({"ttl": 0, "priority": "high"})
-        if self.notify_url:
-            data.update({"clickAction": self.notify_url, "url": self.notify_url})
-        return data
-
-    def pit_recipients(self, pit: Pit, *, ended: bool = False) -> list[str]:
-        """Notify service names for a pit's alerts: whoever lit it and everyone cooking in it.
-
-        With `ended`, also those whose cook in it is over: for taking the alert off their phones.
-        """
-        services: list[str] = []
-        person = self._person_for_user(pit.started_by)
-        found = self._person_services(person) if person else []
-        for slot in self.pit_slots(pit):
-            if slot.cook is not None and (ended or slot.cook.active):
-                found = [*found, *self.recipients(slot)]
-        services.extend(name for name in found if name not in services)
-        if services:
-            return services
-        everyone = [s.split(".", 1)[1] if s.startswith("notify.") else s for s in self.notify_services]
-        return [name for name in everyone if self.hass.services.has_service("notify", name)]
-
-    async def _async_notify_pit(self, pit: Pit, event: CookEvent) -> None:
-        """One alert for the pit, to everyone with a cook in it, in place of one for each cook."""
-        message = event.message
-        if message.startswith(f"{pit.name}: "):
-            message = message[len(pit.name) + 2 :]
-        message = message[:1].upper() + message[1:]
-        for service in self.pit_recipients(pit):
-            payload: dict[str, Any] = {"title": pit.name, "message": message}
-            if service.startswith("mobile_app_"):
-                payload["title"] = f"{PIT_EMOJI} {pit.name}"
-                payload["data"] = self._phone_data(f"cook_manager_pit_{pit.id}", DEFAULT_STYLE[0], False)
-            await self._async_send(service, payload)
-
-    async def _async_clear_pit_notification(self, pit: Pit) -> None:
-        for service in self.pit_recipients(pit, ended=True):
-            if service.startswith("mobile_app_"):
-                await self._async_send(
-                    service, {"message": "clear_notification", "data": {"tag": f"cook_manager_pit_{pit.id}"}}
-                )
-
-    async def _async_refresh_notification(self, slot: Slot, now: float) -> None:
-        """Keep the cook's live notification up to date from its start to its end.
-
-        Pushed when what it shows has changed (the meat by a degree near the end and by two
-        before it, the grill by five, the state, the finish time by two minutes or a tenth of the
-        time left), at most once a minute. The time left needs no pushes: the phone counts it
-        down. A phone near the app's daily limit is updated less often, then not at all, so the
-        alerts still get through.
-        """
-        cook, notice = slot.cook, slot.notice
-        if cook is None or not cook.active or slot.notice_dismissed:
-            return
-        phones = [service for service in self.recipients(slot) if service.startswith("mobile_app_")]
-        if not phones:
-            return
-        if notice is None:  # just started, or Home Assistant has restarted
-            await self._async_notify(slot, cook, None, refresh=True)
-            return
-        used = max(self.pushes_today(service) for service in phones)
-        if used >= LIVE_BUDGET_STOP:
-            return
-        every = LIVE_SLOW_SECONDS if used >= LIVE_BUDGET_SLOW else LIVE_SECONDS
-        if now - notice["sent_at"] < every:
-            return
-        _, finish = self._live(cook, now)
-        before = notice.get("finish")
-        moved = (finish is None) != (before is None) or (
-            finish is not None
-            and before is not None
-            and abs(finish - before) >= max(LIVE_FINISH_SHIFT, LIVE_FINISH_SHARE * (finish - now))
-        )
-        grill, sent_grill = cook.grill, notice.get("grill")
-        if grill is not None and sent_grill is not None:
-            moved = moved or abs(grill - sent_grill) >= LIVE_GRILL_MOVE
-        else:
-            moved = moved or (grill is None) != (sent_grill is None)
-        if not moved and self._live_key(cook, now) == notice["sent"]:
-            return
-        await self._async_notify(slot, cook, notice["event"], refresh=True)
-
-    @callback
-    def _on_notification_cleared(self, event: Event) -> None:
-        """Swiped away on a phone: leave it away until the next alert."""
-        tag = event.data.get("tag")
-        for slot in self.slots:
-            if tag == f"cook_manager_{slot.index}":
-                slot.notice = None
-                slot.notice_dismissed = True
-
-    async def _async_clear_notification(self, slot: Slot) -> None:
-        """The cook is over: take its notification off the phones."""
-        slot.notice = None
-        for service in self.recipients(slot):
-            if service.startswith("mobile_app_"):
-                await self._async_send(
-                    service, {"message": "clear_notification", "data": {"tag": f"cook_manager_{slot.index}"}}
-                )
+    # ----- grill controllers ---------------------------------------------
 
     async def _async_set_controller_temp(self, slot: Slot, celsius: float) -> None:
         """Hand the grill target to the controller. The controller does its own regulation."""
