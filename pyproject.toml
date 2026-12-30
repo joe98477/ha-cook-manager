@@ -1,0 +1,44 @@
+# Tooling only: Cook Manager is installed by copying custom_components/cook_manager, not with pip.
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F",  # pycodestyle and pyflakes
+    "I",            # import order
+    "B",            # likely bugs
+    "UP",           # newer Python spellings
+    "SIM",          # simplifications
+    "ASYNC",        # blocking calls in async code
+    "PIE",
+    "RUF",
+    "S",            # security
+]
+ignore = [
+    "RUF001", "RUF002", "RUF003",  # the degree sign and the multiplication sign are meant
+    "RUF012",  # Home Assistant entities set _attr_ lists on the class
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = [
+    "S101",  # assert is what a test is made of
+    "S105", "S106",
+    "B905",  # zip() of lists the test has just built
+    "RUF059",  # a helper's second return value, named for the reader
+]
+
+[tool.ruff.lint.isort]
+combine-as-imports = true
+force-sort-within-sections = true
+known-first-party = ["custom_components"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["custom_components/cook_manager"]

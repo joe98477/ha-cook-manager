@@ -1,0 +1,15 @@
+name: An idea
+description: Something Cook Manager could do, a recipe, or a thermometer it could support.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like it to do?
+      description: The cook you were doing when you missed it says the most.
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Probes and grill controller, if it matters

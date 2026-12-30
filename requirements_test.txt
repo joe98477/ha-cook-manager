@@ -1,1 +1,8 @@
-pytest-homeassistant-custom-component
+# What the tests run on. This pins Home Assistant too: each release of the test plugin is made
+# for one Home Assistant version (0.13.375 is for 2026.10.4).
+#
+# Install in two passes, so that Home Assistant's own pins win over newer releases of its
+# dependencies:
+#   pip install -r requirements_test.txt
+#   pip install -r requirements_test.txt -c "$(python -c 'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent / "package_constraints.txt")')"
+pytest-homeassistant-custom-component==0.13.375

@@ -1,0 +1,47 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Home Assistant that hacs.json allows. Raise both together.
+          - name: Home Assistant 2025.6 (minimum)
+            python: "3.13"
+            requirements: "pytest-homeassistant-custom-component==0.13.251 pycares<5"
+          # The version requirements_test.txt pins, which Dependabot keeps moving forward.
+          - name: Home Assistant (current)
+            python: "3.14"
+            requirements: "-r requirements_test.txt"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements_test.txt
+      - name: Install Home Assistant and the test plugin
+        run: python -m pip install ${{ matrix.requirements }}
+      - name: Settle on Home Assistant's own pins
+        run: |
+          constraints="$(python -c 'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent / "package_constraints.txt")')"
+          python -m pip install ${{ matrix.requirements }} -c "$constraints"
+          python -m pip list | grep -i -E "^(homeassistant|pytest-homeassistant-custom-component) "
+      - name: Run the tests
+        run: python -m pytest -q --cov --cov-report=term-missing:skip-covered

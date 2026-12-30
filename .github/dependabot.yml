@@ -1,0 +1,12 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  # The test plugin pins Home Assistant, so this is also what moves the tests to each new
+  # Home Assistant release.
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly

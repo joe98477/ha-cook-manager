@@ -1,0 +1,46 @@
+name: Something is not working
+description: A cook, an alert, a card or the setup does not do what it should.
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Cook Manager version
+      description: Settings → Devices & services → Cook Manager.
+      placeholder: 0.11.1
+    validations:
+      required: true
+  - type: input
+    id: ha
+    attributes:
+      label: Home Assistant version
+      placeholder: "2026.10.4"
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Probes and grill controller
+      description: The thermometer and the integration it comes through, and the controller if there is one.
+      placeholder: Inkbird INT-14 through its Bluetooth integration; iKamand
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: With times if you can. A screenshot of the card helps.
+    validations:
+      required: true
+  - type: textarea
+    id: record
+    attributes:
+      label: Cook record
+      description: >
+        If it is about how a cook ran, attach its file from `config/cook_manager/cooks/`. It holds the
+        whole curve and every alert. It also names your probe entities under `sources`; take that entry
+        out first if you would rather not show them.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines
+      description: Settings → System → Logs, searched for `cook_manager`.
+      render: text

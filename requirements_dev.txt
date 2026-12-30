@@ -1,0 +1,4 @@
+# For working on Cook Manager: the tests, the linter, and Pillow for tools/make_icon.py.
+-r requirements_test.txt
+ruff==0.17.8
+pillow
