@@ -271,6 +271,10 @@ class CookManager:
 
     def _data_to_save(self) -> dict[str, Any]:
         self._save_due = None
+        return self.snapshot()
+
+    def snapshot(self) -> dict[str, Any]:
+        """Everything that is kept over a restart, as it stands now."""
         return {
             "slots": [slot.as_dict() for slot in self.slots],
             "pits": [pit.as_dict() for pit in self.pits.values()],

@@ -156,6 +156,9 @@ class StatusSensor(SlotEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_options = [status.value for status in CookStatus]
     _attr_name = None  # the main entity of the slot: "Cook 1"
+    # What the cards offer to choose from. Of no use in the history, and the recorder would write
+    # these lists out again each time one of the cook's figures beside them changes.
+    _unrecorded_attributes = frozenset({"notify", "notify_choices", "alerts", "pits", "stages"})
 
     def __init__(self, manager: CookManager, slot: Slot) -> None:
         super().__init__(manager, slot, "status")

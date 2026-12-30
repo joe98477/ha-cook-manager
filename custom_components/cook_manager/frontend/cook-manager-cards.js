@@ -1310,8 +1310,12 @@ class CookManagerIkamandCard extends CookManagerBase {
       const boost = this._state(e.ikamand_boost);
       this._call("switch", boost && boost.state === "on" ? "turn_off" : "turn_on", e.ikamand_boost);
     } else if (act === "up" || act === "down") {
+      // The climate entity is in the display unit: 5 degrees Celsius is a step of 10 in Fahrenheit.
       const a = climate.attributes;
-      const next = Math.max(a.min_temp, Math.min(a.max_temp, (num(a.temperature) ?? 110) + (act === "up" ? 5 : -5)));
+      const fahrenheit = this._hass.config.unit_system.temperature === "°F";
+      const step = fahrenheit ? 10 : 5;
+      const start = num(a.temperature) ?? Math.round(this._temp(110) / step) * step;
+      const next = Math.max(a.min_temp, Math.min(a.max_temp, start + (act === "up" ? step : -step)));
       this._call("climate", "set_temperature", e.ikamand_climate, { temperature: next });
     }
   }
@@ -1333,7 +1337,7 @@ class CookManagerIkamandCard extends CookManagerBase {
 
     const fraction = running && target ? (pit ?? 0) / target : 0;
     const centre = `<div class="cap">Pit</div><div class="big">${deg(pit)}</div>
-      <div class="under">${running ? `target ${deg(boost ? 260 : target)}` : "fan off"}</div>`;
+      <div class="under">${running ? `target ${deg(boost ? num(climate.attributes.max_temp) : target)}` : "fan off"}</div>`;
     const probes = ["ikamand_p1", "ikamand_p2", "ikamand_p3"]
       .map((key, i) => [i + 1, num(this._state(e[key])?.state)])
       .filter((p) => p[1] !== null)

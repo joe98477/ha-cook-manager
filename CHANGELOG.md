@@ -31,6 +31,12 @@ Fixes from a review of the whole integration.
   followed in files under `cook_manager/recipes/`.
 - **Changed:** `start_cook` accepts a `target` of 0 to 150 °C and a `grill_target` of 0 to 500 °C.
 - A cook that drops off the end of the 500 kept in the history has its record file removed.
+- New: **Download diagnostics** on the integration's page gives a file to attach to a bug report:
+  the setup options and the state of the cooks, without addresses, notify services or user ids.
+- The lists the cards offer to choose from (who to notify, alerts, pits, stages) are no longer
+  written to the recorder with every change of a cook's figures.
+- iKamand card in °F: the pit target steps by 10 °F and Fire it up shows 500 °F, where both showed
+  Celsius numbers.
 
 ## 0.11.0 (2026-12-21)
 

@@ -330,6 +330,47 @@ async def test_a_boost_survives_a_reload_and_still_ends(hass: HomeAssistant) -> 
         assert fake.posts[-1]["acs"] == 0 and fake.state["acs"] == "0"
 
 
+# ----- diagnostics ----------------------------------------------------------
+
+
+async def test_diagnostics_leave_out_who_and_where(hass: HomeAssistant) -> None:
+    from custom_components.cook_manager.diagnostics import async_get_config_entry_diagnostics
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Cook Manager",
+        data={},
+        options={
+            "slots": 1,
+            "probes": ["sensor.probe_a"],
+            "notify_services": ["notify.mobile_app_sams_phone"],
+            "ikamand_hosts": "192.0.2.10",
+            "notify_url": "/lovelace/bbq",
+            "pre_alert": 5,
+            "grill_tolerance": 15,
+        },
+    )
+    set_probes(hass)
+    entry.add_to_hass(hass)
+    with patch.object(Ikamand, "_get", return_value=None):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        await hass.services.async_call(
+            DOMAIN, "start_cook", {"slot": 1, "probe": "sensor.probe_a", "target": 70}, blocking=True
+        )
+        for _ in range(100):  # more of a curve than the report keeps
+            await entry.runtime_data._async_tick()
+        report = await async_get_config_entry_diagnostics(hass, entry)
+
+    text = json.dumps(report)  # it has to be something that can be written to a file
+    assert "sams_phone" not in text and "192.0.2.10" not in text and "/lovelace/bbq" not in text
+    assert report["options"]["probes"] == ["sensor.probe_a"]
+    assert report["probes"] == {"sensor.probe_a": True}
+    cook = report["slots"][0]["cook"]
+    assert cook["status"] == "cooking" and len(cook["samples"]) <= 60
+    assert report["slots"][0]["started_by"] is None or report["slots"][0]["started_by"] == "**REDACTED**"
+
+
 # ----- cook records and recipes --------------------------------------------
 
 
